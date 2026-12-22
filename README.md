@@ -6,6 +6,15 @@ To execute, for example, run:
 uv run python mle_selection_main.py
 ```
 
+The Community-IM++ experiments are:
+- `community_im_main.py`: real-world networks, using the settings in `benchmark_configs/community_im_settings.json`.
+- `synthetic_experiments.py`: synthetic graphs with controlled community structure.
+
+To run the tests:
+```
+uv run pytest tests
+```
+
 
 # Citation
 We permit the user to use parts of this repository ONLY for the purpose of academic research provided the following paper is properly cited.
