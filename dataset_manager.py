@@ -4,13 +4,15 @@ Retrieves and processes raw graphs from SNAP.
 
 import gzip
 import random
-import shelve
 import typing as t
 import zipfile
 
 import cynetdiff.utils as cu
 import networkx as nx
+import numpy as np
 import pooch
+
+from experiment_cache import get_or_compute
 
 WeightingScheme = t.Literal["weighted_cascade", "trivalency", "uniform"]
 
@@ -178,12 +180,9 @@ def get_graph(
     # Add random seed to make things deterministic
     random.seed(random_seed)
 
-    key_name = dataset_name + weighting_scheme
+    key_name = f"{dataset_name}_{weighting_scheme}_{random_seed}"
 
-    with shelve.open("dataset_cache.db", writeback=True) as cache:
-        if key_name in cache:
-            return cache[key_name]
-
+    def compute() -> nx.DiGraph:
         dataset_info = DATASETS[dataset_name]
         data_path = pooch.retrieve(
             url=dataset_info["link"],
@@ -197,7 +196,9 @@ def get_graph(
         if weighting_scheme == "weighted_cascade":
             cu.set_activation_weighted_cascade(graph)
         elif weighting_scheme == "trivalency":
-            cu.set_activation_random_sample(graph, {0.1, 0.01, 0.001})
+            cu.set_activation_random_sample(
+                graph, {0.1, 0.01, 0.001}, rng=np.random.default_rng(random_seed)
+            )
         elif weighting_scheme == "uniform":
             cu.set_activation_random_sample(graph, {0.1})
         else:
@@ -206,6 +207,6 @@ def get_graph(
         graph.name = dataset_name
         graph.weighting_scheme = weighting_scheme
 
-        cache[key_name] = graph
-
         return graph
+
+    return get_or_compute("datasets", key_name, compute)

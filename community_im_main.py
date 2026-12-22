@@ -6,7 +6,6 @@ import heapq
 import itertools as it
 import json
 import os
-import shelve
 import time
 import typing as t
 from collections import defaultdict
@@ -16,17 +15,18 @@ from typing import assert_never
 import igraph as ig
 import leidenalg as la
 import networkx as nx
+import numpy as np
 import tqdm
 from cynetdiff.models import IndependentCascadeModel
 from cynetdiff.utils import networkx_to_ic_model
 from depqdict import DepqDict
 
 import dataset_manager as dm
+from experiment_cache import get_or_compute
 
 DictPartition = dict[int, list[int]]
 PartitionMethod = t.Literal["RBConfigurationVertexPartition", "CPMVertexPartition"]
 
-CACHE_FILE_NAME = "cache.db"
 RESULT_FILE_NAME = "benchmark_result.json"
 RANDOM_SEED_DEFAULT = 12345
 
@@ -51,21 +51,13 @@ class ExperimentResult:
     resolution_parameter: float | None = None
 
 
-def initialize_cache() -> None:
-    db_keys = [
-        "partitions",
-        "graph_diffusion_degree_offsets",
-        "marg_gain_lists",
-    ]
-
-    with shelve.open(CACHE_FILE_NAME) as cache:
-        for key in db_keys:
-            if key not in cache:
-                cache[key] = {}
-
-
 def write_benchmark_result(
-    result: ExperimentResult, budget: int, influence: float
+    result: ExperimentResult,
+    budget: int,
+    influence: float,
+    influence_std_error: float,
+    random_seed: int,
+    num_samples: int,
 ) -> None:
     time_taken = result.times_taken[budget - 1] + result.partition_time_taken
 
@@ -87,7 +79,12 @@ def write_benchmark_result(
         "num edges": result.num_edges,
         "algorithm": result.algorithm,
         "time taken": time_taken,
+        "partition time": result.partition_time_taken,
+        "diffusion degree time": result.diffusion_degree_time_taken,
         "influence": influence,
+        "influence std error": influence_std_error,
+        "random seed": random_seed,
+        "selection simulations": num_samples,
         "budget": budget,
         "weighting scheme": result.weighting_scheme,
         "use diffusion degree": result.use_diffusion_degree,
@@ -113,57 +110,104 @@ def get_partition(
     random_seed: int = 12345,
 ) -> tuple[float, DictPartition, dict[int, int], float]:
     """ """
-    partition_name = f"{graph.name}_{graph.weighting_scheme}_{partition_method}_{resolution_parameter}"
+    partition_name = f"{graph.name}_{graph.weighting_scheme}_{partition_method}_{resolution_parameter}_{random_seed}"
 
-    with shelve.open(CACHE_FILE_NAME, writeback=True) as cache:
-        if partition_name not in cache["partitions"]:
-            print(f"Computing partition {partition_method}")
+    def compute() -> tuple[float, DictPartition, dict[int, int], float]:
+        print(f"Computing partition {partition_method}")
 
-            start_time = time.perf_counter()
+        start_time = time.perf_counter()
 
-            igraph_graph = ig.Graph.from_networkx(graph)
+        igraph_graph = ig.Graph.from_networkx(graph)
 
-            # https://leidenalg.readthedocs.io/en/latest/reference.html
-            if partition_method == "RBConfigurationVertexPartition":
-                partition_method_class = la.RBConfigurationVertexPartition
-            elif partition_method == "CPMVertexPartition":
-                partition_method_class = la.CPMVertexPartition
-            else:
-                assert_never(partition_method)
+        # https://leidenalg.readthedocs.io/en/latest/reference.html
+        if partition_method == "RBConfigurationVertexPartition":
+            partition_method_class = la.RBConfigurationVertexPartition
+        elif partition_method == "CPMVertexPartition":
+            partition_method_class = la.CPMVertexPartition
+        else:
+            assert_never(partition_method)
 
-            partition = la.find_partition(
-                igraph_graph,
-                partition_method_class,
-                weights="activation_prob",
-                resolution_parameter=resolution_parameter,
-                seed=random_seed,
-            )
+        partition = la.find_partition(
+            igraph_graph,
+            partition_method_class,
+            weights="activation_prob",
+            resolution_parameter=resolution_parameter,
+            seed=random_seed,
+        )
 
-            quality = partition.quality()
+        quality = partition.quality()
 
-            # Compute partition and reversal
-            result = {}
-            rev_dict = {}
+        # Compute partition and reversal
+        result = {}
+        rev_dict = {}
 
-            for i, part in enumerate(partition):
-                result[i] = part
+        for i, part in enumerate(partition):
+            result[i] = part
 
-                for vtx in part:
-                    rev_dict[vtx] = i
+            for vtx in part:
+                rev_dict[vtx] = i
 
-            end_time = time.perf_counter()
+        end_time = time.perf_counter()
 
-            # Assemble into tuple and cache
-            res_tup = (
-                end_time - start_time,
-                result,
-                rev_dict,
-                quality,
-            )
+        # Assemble into tuple and cache
+        return (
+            end_time - start_time,
+            result,
+            rev_dict,
+            quality,
+        )
 
-            cache["partitions"][partition_name] = res_tup
+    return get_or_compute("partitions", partition_name, compute)
 
-        return cache["partitions"][partition_name]
+
+def add_diffusion_degree_payoffs(
+    graph: nx.DiGraph, rev_partition_dict: dict[int, int]
+) -> nx.DiGraph:
+    """
+    Returns a graph with inter-community edges removed and payoffs set to be
+    the community aware diffusion degree.
+    """
+    # Next, remove inter-community edges from graph
+    # NOTE this is a shallow copy, and that should be ok.
+    graph_only_community_edges = nx.subgraph_view(
+        graph,
+        filter_edge=lambda u, v: rev_partition_dict[u] == rev_partition_dict[v],
+    ).copy(as_view=False)
+
+    # Plain dictionaries are much faster than networkx views here.
+    out_probs = {
+        node: {
+            neighbor: data["activation_prob"] for neighbor, data in adjacency.items()
+        }
+        for node, adjacency in graph.adjacency()
+    }
+
+    for start_node in tqdm.tqdm(graph, total=graph.number_of_nodes()):
+        community = rev_partition_dict[start_node]
+        route_proba_dict: defaultdict[int, float] = defaultdict(lambda: 1.0)
+
+        # Only follow paths that stay outside of the community after leaving
+        # start_node. Nodes inside the community are already accounted for by
+        # the simulations within that community.
+        for neighbor, first_prob in out_probs[start_node].items():
+            if rev_partition_dict[neighbor] == community:
+                continue
+
+            route_proba_dict[neighbor] *= 1.0 - first_prob
+
+            for second_neighbor, second_prob in out_probs[neighbor].items():
+                if rev_partition_dict[second_neighbor] != community:
+                    route_proba_dict[second_neighbor] *= 1.0 - first_prob * second_prob
+
+        node_score = sum(1.0 - route_prod for route_prod in route_proba_dict.values())
+
+        assert node_score >= 0.0
+
+        # Add 1.0 to account for node itself.
+        graph_only_community_edges.nodes[start_node]["payoff"] = node_score + 1.0
+        assert graph_only_community_edges.nodes[start_node]["payoff"] >= 1.0
+
+    return graph_only_community_edges
 
 
 def get_graph_with_diffusion_degree_payoffs(
@@ -171,74 +215,27 @@ def get_graph_with_diffusion_degree_payoffs(
     partition_method: PartitionMethod,
     resolution_parameter: float | None,
     rev_partition_dict: dict[int, int],
+    *,
+    random_seed: int = RANDOM_SEED_DEFAULT,
 ) -> tuple[float, nx.DiGraph]:
     """
-    TODO add a test case for very simple double check of this calculation.
     Returns a graph with inter-community edges removed and payoffs set to be
     the community aware diffusion degree.
     """
 
-    cache_entry_name = f"{graph.name}_{graph.weighting_scheme}_{partition_method}_{resolution_parameter}"
+    cache_entry_name = f"{graph.name}_{graph.weighting_scheme}_{partition_method}_{resolution_parameter}_{random_seed}"
 
-    with shelve.open(CACHE_FILE_NAME, writeback=True) as cache:
-        if cache_entry_name in cache["graph_diffusion_degree_offsets"]:
-            return cache["graph_diffusion_degree_offsets"][cache_entry_name]
-
+    def compute() -> tuple[float, nx.DiGraph]:
         print("Computing community aware diffusion degree")
         start_time = time.perf_counter()
 
-        # Next, remove inter-community edges from graph
-        # NOTE this is a shallow copy, and that should be ok.
-        graph_only_community_edges = nx.subgraph_view(
-            graph,
-            filter_edge=lambda u, v: rev_partition_dict[u] == rev_partition_dict[v],
-        ).copy(as_view=False)
-
-        for start_node in tqdm.tqdm(graph, total=graph.number_of_nodes()):
-            # Ignore all edges within the same community as start_node
-            modified_graph = nx.subgraph_view(
-                graph,
-                filter_edge=lambda u, v: not (
-                    rev_partition_dict[u]
-                    == rev_partition_dict[v]
-                    == rev_partition_dict[start_node]
-                ),
-            )
-
-            route_proba_dict: defaultdict[int, int] = defaultdict(lambda: 1)
-
-            for neighbor in modified_graph.neighbors(start_node):
-                # Add to probability
-                route_proba_dict[neighbor] *= (
-                    1.0 - modified_graph[start_node][neighbor]["activation_prob"]
-                )
-
-                for second_neighbor in modified_graph.neighbors(neighbor):
-                    # Avoid going back to the start node
-                    if second_neighbor == start_node:
-                        continue
-
-                    route_proba_dict[second_neighbor] *= 1.0 - (
-                        modified_graph[start_node][neighbor]["activation_prob"]
-                        * modified_graph[neighbor][second_neighbor]["activation_prob"]
-                    )
-
-            node_score = sum(
-                1.0 - route_prod for route_prod in route_proba_dict.values()
-            )
-
-            assert node_score >= 0.0
-
-            # Add 1.0 to account for node itself.
-            graph_only_community_edges.nodes[start_node]["payoff"] = node_score + 1.0
-            assert graph_only_community_edges.nodes[start_node]["payoff"] >= 1.0
-
+        graph_only_community_edges = add_diffusion_degree_payoffs(
+            graph, rev_partition_dict
+        )
         end_time = time.perf_counter()
-        res_tup = (end_time - start_time, graph_only_community_edges)
+        return end_time - start_time, graph_only_community_edges
 
-        cache["graph_diffusion_degree_offsets"][cache_entry_name] = res_tup
-
-        return res_tup
+    return get_or_compute("diffusion_degrees", cache_entry_name, compute)
 
 
 def celf(
@@ -254,8 +251,7 @@ def celf(
     marginal_gain_error: The amount of slack allowed in the computation of marginal gain.
     Potentially introduces some small error, but likely worth the runtime gains.
 
-    Input: graph object, number of seed nodes
-    Output: optimal seed set, resulting spread, time for each iteration
+    Yields (negated marginal gain, node) pairs in the order nodes are selected.
     Code adapted from this blog post:
     https://hautahi.com/im_greedycelf
     """
@@ -265,55 +261,46 @@ def celf(
             f"Invalid marg_gain_error {marginal_gain_error}, must be at least 1.0."
         )
 
-    # Run the CELF algorithm
-
-    # First, compute all marginal gains
+    # First, compute the influence of every node on its own. Entries are
+    # (negated gain, node, size of the seed set the gain was computed against).
     marg_gain = [
-        (-model.compute_marginal_gains([node], [], num_trials=num_trials)[0], node)
+        (
+            -model.compute_marginal_gains([node], [], num_trials=num_trials)[0],
+            node,
+            0,
+        )
         for node in tqdm.tqdm(nodes, leave=False)
     ]
-
-    # Convert to heap
     heapq.heapify(marg_gain)
 
-    max_mg, selected_node = heapq.heappop(marg_gain)
-    S = [selected_node]
+    seeds: list[int] = []
     max_budget = min(max_budget, len(marg_gain))
-
     budget_iterator = tqdm.trange(max_budget) if tqdm_budget else range(max_budget)
 
     for _ in budget_iterator:
         while True:
-            celf_pp_cache: dict[int, float] = {}
+            neg_mg, current_node, last_updated = heapq.heappop(marg_gain)
 
-            _, current_node = heapq.heappop(marg_gain)
-
-            # CELF++ optimization: Cache nodes. If previously computed, use this result
-            if current_node in celf_pp_cache:
-                new_mg = celf_pp_cache[current_node]
+            # The gain is current, and by submodularity every other (possibly
+            # stale) gain is an upper bound, so this node is the greedy choice.
+            if last_updated == len(seeds):
                 break
 
-            new_mg = model.compute_marginal_gains(
-                S, [current_node], num_trials=num_trials
-            )[0]
+            # The first entry of the result is the influence of the seed set
+            # itself, the second is the marginal gain of current_node.
+            neg_mg = -model.compute_marginal_gains(
+                seeds, [current_node], num_trials=num_trials
+            )[1]
 
-            celf_pp_cache[current_node] = new_mg
-
-            top_mg = -marg_gain[0][0]
-            # Sanity check so we don't do the wrong comparison
-            assert new_mg >= 0.0
-            assert top_mg >= 0.0
-
-            # My own optimization: Add granularity argument to ignore
-            # TODO change the marginal gain error to be a scaling factor larger than 1.0
-            if not marg_gain or new_mg * marginal_gain_error >= top_mg:
+            # Accept early if within the allowed slack of the best remaining bound.
+            if not marg_gain or neg_mg * marginal_gain_error <= marg_gain[0][0]:
                 break
-            else:
-                heapq.heappush(marg_gain, (-new_mg, current_node))
 
-        S.append(current_node)
+            heapq.heappush(marg_gain, (neg_mg, current_node, len(seeds)))
 
-        yield -new_mg, current_node
+        seeds.append(current_node)
+
+        yield neg_mg, current_node
 
 
 def get_nested_solutions(
@@ -322,6 +309,8 @@ def get_nested_solutions(
     budget: int,
     num_trials: int,
     marginal_gain_error: float,
+    *,
+    random_seed: int = RANDOM_SEED_DEFAULT,
 ) -> tuple[list[float], list[int]]:
     """
     Given the graph with only community edges (no edges across communities),
@@ -333,7 +322,9 @@ def get_nested_solutions(
     """
 
     start_time = time.perf_counter()
-    model, _ = networkx_to_ic_model(graph_only_community_edges)
+    model, _ = networkx_to_ic_model(
+        graph_only_community_edges, rng=np.random.default_rng(random_seed)
+    )
 
     # TODO maybe get rid of the stuff from the small communities?
     marg_gain_lists: list[t.Iterator[tuple[float, int]]] = [
@@ -347,15 +338,7 @@ def get_nested_solutions(
         for community in partition.values()
     ]
 
-    # Next, load these into a heap.
-    # min_heap: list[tuple[tuple[float, int], t.Iterator[tuple[float, int]]]] = []
-
-    # for iterable in tqdm.tqdm(marg_gain_lists):
-    #    first_element = next(iterable, None)
-    #    if first_element is not None:
-    # (value, iterator)
-    #        heapq.heappush(min_heap, (first_element, iterable))
-
+    # Lazily merge the communities, always taking the largest marginal gain.
     nodes_iterable = heapq.merge(*marg_gain_lists)
 
     seeds: list[int] = []
@@ -397,7 +380,11 @@ def community_im_runner(
     if use_diffusion_degree:
         diffusion_degree_time_taken, graph_only_community_edges = (
             get_graph_with_diffusion_degree_payoffs(
-                graph, partition_method, resolution_parameter, rev_partition_dict
+                graph,
+                partition_method,
+                resolution_parameter,
+                rev_partition_dict,
+                random_seed=random_seed,
             )
         )
     else:
@@ -416,6 +403,7 @@ def community_im_runner(
         budget,
         num_trials,
         marginal_gain_error,
+        random_seed=random_seed,
     )
 
     return ExperimentResult(
@@ -439,17 +427,16 @@ def community_im_runner(
     )
 
 
-def celf_pp_runner(
+def celf_runner(
     graph: nx.DiGraph,
     budget: int,
     marginal_gain_error: float,
     num_trials: int,
-) -> tuple[IndependentCascadeModel, ExperimentResult]:
-    # Now that we have the dict with weights, do influence max using these weights on each
-    # community separately.
-
+    *,
+    random_seed: int = RANDOM_SEED_DEFAULT,
+) -> ExperimentResult:
     start_time = time.perf_counter()
-    model, _ = networkx_to_ic_model(graph)
+    model, _ = networkx_to_ic_model(graph, rng=np.random.default_rng(random_seed))
 
     times_taken = []
     seeds = []
@@ -471,18 +458,15 @@ def celf_pp_runner(
 
     assert len(seeds) == budget
 
-    return (
-        model,
-        ExperimentResult(
-            algorithm="celf-pp",
-            times_taken=times_taken,
-            graph=graph.name,
-            num_nodes=graph.number_of_nodes(),
-            num_edges=graph.number_of_edges(),
-            weighting_scheme=graph.weighting_scheme,
-            marginal_gain_error=marginal_gain_error,
-            seeds=seeds,
-        ),
+    return ExperimentResult(
+        algorithm="celf",
+        times_taken=times_taken,
+        graph=graph.name,
+        num_nodes=graph.number_of_nodes(),
+        num_edges=graph.number_of_edges(),
+        weighting_scheme=graph.weighting_scheme,
+        marginal_gain_error=marginal_gain_error,
+        seeds=seeds,
     )
 
 
@@ -492,28 +476,9 @@ def degree_runner(
 ) -> ExperimentResult:
     start_time = time.perf_counter()
 
-    # Create a min-heap to store the top k nodes
-    min_heap: list[tuple[int, int]] = []
-
-    # Iterate through the nodes and their out-degrees
-    for node in graph.nodes():
-        node_tup = (-graph.out_degree(node), node)
-
-        # If the heap exceeds size k, pop the smallest element
-        if len(min_heap) < budget:
-            heapq.heappush(min_heap, node_tup)
-        else:
-            heapq.heappushpop(min_heap, node_tup)
-
-    seeds = []
-    times_taken = []
-
-    while min_heap:
-        _, node = heapq.heappop(min_heap)
-        end_time = time.perf_counter()
-
-        seeds.append(node)
-        times_taken.append(end_time - start_time)
+    # Highest out-degree first
+    seeds = heapq.nlargest(budget, graph.nodes(), key=graph.out_degree)
+    times_taken = [time.perf_counter() - start_time] * len(seeds)
 
     assert len(seeds) == budget
 
@@ -580,6 +545,27 @@ def degree_discount_runner(
     )
 
 
+def evaluate_influence(
+    model: IndependentCascadeModel,
+    seeds: list[int],
+    *,
+    num_batches: int = 40,
+    batch_size: int = 250,
+) -> tuple[float, float]:
+    """
+    Returns the mean influence and its Monte Carlo standard error, estimated from
+    the spread between batches.
+
+    NOTE cynetdiff sums over all trials in single precision, which loses small
+    terms once the sum exceeds 2^24. Keep batch_size * influence below that.
+    """
+    batches = [
+        model.compute_marginal_gains(seeds, [], num_trials=batch_size)[0]
+        for _ in range(num_batches)
+    ]
+    return float(np.mean(batches)), float(np.std(batches, ddof=1) / num_batches**0.5)
+
+
 def main() -> None:
     """
     Method used in experiments consists of three steps.
@@ -589,32 +575,37 @@ def main() -> None:
     3. Use progressive budgeting to obtain the final solution.
     """
 
-    initialize_cache()
-
     with open("benchmark_configs/community_im_settings.json") as f:
         settings_dict = json.load(f)
 
     # TODO add progress indicator for total number of experiments that are being run.
     # maybe use logging?
-    graphs = it.product(settings_dict["graphs"], settings_dict["weighting_schemes"])
     budgets = sorted(settings_dict["budgets"])
     max_budget = budgets[-1]
-    random_seed = settings_dict.get("random_seed", RANDOM_SEED_DEFAULT)
-
+    random_seeds = settings_dict.get("random_seeds", [RANDOM_SEED_DEFAULT])
     skip_celf = settings_dict.get("skip_celf", False)
 
-    for graph_name, weighting_scheme in graphs:
+    for graph_name, weighting_scheme, random_seed in it.product(
+        settings_dict["graphs"], settings_dict["weighting_schemes"], random_seeds
+    ):
         graph = dm.get_graph(graph_name, weighting_scheme, random_seed=random_seed)
-
-        print(
-            f"Running degree and degree discount on {graph_name} with budget {max_budget}."
+        eval_model, _ = networkx_to_ic_model(
+            graph, rng=np.random.default_rng(random_seed + 1)
         )
 
-        # Start with degree discount baseline because it's easy to compute.
-        graph_benchmark_results: list[ExperimentResult] = [
-            degree_runner(graph, max_budget),
-            degree_discount_runner(graph, max_budget),
-        ]
+        def evaluate(result: ExperimentResult, num_samples: int = 0) -> None:
+            """Write results as they are found, so partial runs are still usable."""
+            for budget in budgets:
+                influence, std_error = evaluate_influence(
+                    eval_model, result.seeds[:budget]
+                )
+                write_benchmark_result(
+                    result, budget, influence, std_error, random_seed, num_samples
+                )
+
+        print(f"Running {graph_name} {weighting_scheme} with seed {random_seed}.")
+        evaluate(degree_runner(graph, max_budget))
+        evaluate(degree_discount_runner(graph, max_budget))
 
         for marginal_gain_error, num_samples in it.product(
             settings_dict["marginal_gain_errors"], settings_dict["num_samples"]
@@ -623,44 +614,27 @@ def main() -> None:
                 settings_dict["use_diffusion_degree"],
                 settings_dict["partitioning_methods"],
             ):
-                partitioning_algorithm = partitioning_method["partitioning_algorithm"]
-                resolution_parameter = partitioning_method.get("resolution_parameter")
-
-                print(f"Running community-im on {graph_name} with budget {max_budget}.")
                 community_im_result = community_im_runner(
                     graph,
                     max_budget,
                     marginal_gain_error,
-                    partitioning_algorithm,
-                    resolution_parameter,
+                    partitioning_method["partitioning_algorithm"],
+                    partitioning_method.get("resolution_parameter"),
                     use_diffusion_degree,
                     num_samples,
                     random_seed=random_seed,
                 )
+                evaluate(community_im_result, num_samples)
 
-                graph_benchmark_results.append(community_im_result)
-
-            # Run CELF algorithm
             if not skip_celf:
-                print(f"Running celfpp on {graph_name} with budget {max_budget}.")
-                model, celf_result = celf_pp_runner(
-                    graph, max_budget, marginal_gain_error, num_samples
+                celf_result = celf_runner(
+                    graph,
+                    max_budget,
+                    marginal_gain_error,
+                    num_samples,
+                    random_seed=random_seed,
                 )
-
-                graph_benchmark_results.append(celf_result)
-
-        if skip_celf:
-            model, _ = networkx_to_ic_model(graph)
-
-        print("Evaluating quality of seed sets.")
-        length = len(graph_benchmark_results) * len(budgets)
-        for result, budget in tqdm.tqdm(
-            it.product(graph_benchmark_results, budgets), total=length
-        ):
-            seeds = result.seeds[:budget]
-            influence = model.compute_marginal_gains(seeds, [], 10_000)[0]
-
-            write_benchmark_result(result, budget, influence)
+                evaluate(celf_result, num_samples)
 
 
 if __name__ == "__main__":
