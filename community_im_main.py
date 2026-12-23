@@ -17,7 +17,7 @@ import leidenalg as la
 import networkx as nx
 import numpy as np
 import tqdm
-from cynetdiff.models import IndependentCascadeModel
+from cynetdiff.models import IncrementalSimulator, IndependentCascadeModel
 from cynetdiff.utils import networkx_to_ic_model
 from depqdict import DepqDict
 
@@ -250,16 +250,18 @@ def get_graph_with_diffusion_degree_payoffs(
 
 
 def celf(
-    model: IndependentCascadeModel,
+    simulator: IncrementalSimulator,
     max_budget: int,
     nodes: list[int],
-    num_trials: int,
     marginal_gain_error: float,
     *,
     tqdm_budget: bool = False,
     num_threads: int = 1,
 ) -> t.Generator[tuple[float, int], None, None]:
     """
+    Selects seeds from the given nodes, and adds them to the simulator. Its other seeds must
+    not be able to influence these nodes.
+
     marginal_gain_error: The amount of slack allowed in the computation of marginal gain.
     Potentially introduces some small error, but likely worth the runtime gains.
 
@@ -281,54 +283,49 @@ def celf(
 
     # First, compute the influence of every node on its own. Entries are
     # (negated gain, node, size of the seed set the gain was computed against).
-    gains = model.compute_candidate_gains(
-        [], nodes, num_trials, num_threads=num_threads
-    )[1:]
+    gains = simulator.compute_gains(nodes, num_threads=num_threads)
     marg_gain = [(-gain, node, 0) for gain, node in zip(gains, nodes, strict=True)]
     heapq.heapify(marg_gain)
 
-    seeds: list[int] = []
     max_budget = min(max_budget, len(marg_gain))
     budget_iterator = tqdm.trange(max_budget) if tqdm_budget else range(max_budget)
 
-    for _ in budget_iterator:
+    for num_seeds in budget_iterator:
         batch_size = 1
 
         while True:
             # If the first gain is current, by submodularity every other (possibly
             # stale) gain is an upper bound, so this node is the greedy choice.
-            if marg_gain[0][2] == len(seeds):
+            if marg_gain[0][2] == num_seeds:
                 neg_mg, current_node, _ = heapq.heappop(marg_gain)
                 break
 
-            # Update several nodes at once, as the cost of simulating the diffusion of
-            # the current seeds is shared between them. Double the number of nodes every
-            # time, since usually only a few need to be updated.
+            # Update several nodes at once, which is faster than separate calls. Double
+            # the number of nodes every time, since usually only a few need to be updated.
             batch: list[int] = []
             while (
-                marg_gain and len(batch) < batch_size and marg_gain[0][2] != len(seeds)
+                marg_gain and len(batch) < batch_size and marg_gain[0][2] != num_seeds
             ):
                 batch.append(heapq.heappop(marg_gain)[1])
             batch_size = min(2 * batch_size, MAX_CELF_BATCH_SIZE)
 
-            gains = model.compute_candidate_gains(
-                seeds, batch, num_trials, num_threads=num_threads
-            )[1:]
+            gains = simulator.compute_gains(batch, num_threads=num_threads)
             neg_mg, current_node = min(zip((-gain for gain in gains), batch))
 
             for gain, node in zip(gains, batch, strict=True):
                 if node != current_node:
-                    heapq.heappush(marg_gain, (-gain, node, len(seeds)))
+                    heapq.heappush(marg_gain, (-gain, node, num_seeds))
 
             # Accept early if within the allowed slack of the best remaining bound.
             if not marg_gain or neg_mg * marginal_gain_error <= marg_gain[0][0]:
                 break
 
-            heapq.heappush(marg_gain, (neg_mg, current_node, len(seeds)))
-
-        seeds.append(current_node)
+            heapq.heappush(marg_gain, (neg_mg, current_node, num_seeds))
 
         yield neg_mg, current_node
+
+        # Only needed to select another seed
+        simulator.add_seed(current_node, num_threads=num_threads)
 
 
 def get_nested_solutions(
@@ -382,15 +379,17 @@ def select_nested_seeds(
 
     def select_in_community(community: list[int]) -> t.Iterator[tuple[float, int]]:
         for gain, node in celf(
-            model,
+            simulator,
             budget,
             community,
-            num_trials,
             marginal_gain_error,
             num_threads=num_threads,
         ):
             # Rename nodes before merging, since ties are broken by name.
             yield gain, node if labels is None else labels[node]
+
+    # Communities can share a simulator, as their seeds do not influence each other.
+    simulator = IncrementalSimulator(model, num_trials)
 
     # TODO maybe get rid of the stuff from the small communities?
     marg_gain_lists = [select_in_community(community) for community in communities]
@@ -499,10 +498,9 @@ def celf_runner(
     seeds = []
 
     celf_iter = celf(
-        model,
+        IncrementalSimulator(model, num_trials),
         budget,
         list(graph.nodes()),
-        num_trials=num_trials,
         marginal_gain_error=marginal_gain_error,
         tqdm_budget=True,
     )

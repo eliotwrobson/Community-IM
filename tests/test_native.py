@@ -5,6 +5,7 @@ import sys
 import networkx as nx
 import numpy as np
 import pytest
+from cynetdiff.models import IncrementalSimulator
 from cynetdiff.utils import networkx_to_ic_model, set_activation_weighted_cascade
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -63,7 +64,9 @@ def test_matches_greedy_influence() -> None:
     graph = nx.barabasi_albert_graph(500, 3, seed=1).to_directed()
     set_activation_weighted_cascade(graph)
     model, _ = networkx_to_ic_model(graph, rng=np.random.default_rng(1))
-    celf_seeds = [v for _, v in cim.celf(model, 10, list(graph), 2000, 1.0)]
+    celf_seeds = [
+        v for _, v in cim.celf(IncrementalSimulator(model, 2000), 10, list(graph), 1.0)
+    ]
     imm_seeds = imm(graph, 10, 0.1, random_seed=1)
     assert len(set(imm_seeds)) == 10
 

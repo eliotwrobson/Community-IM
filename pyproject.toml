@@ -20,7 +20,7 @@ dependencies = [
   "types-tqdm~=4.66.0.5",
   "tqdm~=4.66.1",
   "setuptools~=69.0.3",
-  "cynetdiff==0.3.0",
+  "cynetdiff==0.4.0",
   "pooch~=1.8.2",
   "depqdict",
   "scipy",

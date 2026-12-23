@@ -6,6 +6,7 @@ import sys
 import networkx as nx
 import numpy as np
 import pytest
+from cynetdiff.models import IncrementalSimulator
 from cynetdiff.utils import networkx_to_ic_model, set_activation_weighted_cascade
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -49,7 +50,9 @@ def test_celf_matches_brute_force_greedy(seed: int) -> None:
 def test_celf_returns_all_nodes_of_small_community() -> None:
     graph = deterministic_graph(0)
     model, _ = networkx_to_ic_model(graph)
-    assert sorted(v for _, v in cim.celf(model, 10, [3, 4, 5], 5, 1.0)) == [3, 4, 5]
+    assert sorted(
+        v for _, v in cim.celf(IncrementalSimulator(model, 5), 10, [3, 4, 5], 1.0)
+    ) == [3, 4, 5]
 
 
 def test_community_greedy_matches_greedy_on_disconnected_communities() -> None:

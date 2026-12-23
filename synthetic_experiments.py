@@ -18,6 +18,7 @@ import zlib
 
 import networkx as nx
 import numpy as np
+from cynetdiff.models import IncrementalSimulator
 from cynetdiff.utils import (
     networkx_to_ic_model,
     set_activation_random_sample,
@@ -226,7 +227,9 @@ def select_seeds(
         )[1]
 
     model, _ = networkx_to_ic_model(graph, rng=np.random.default_rng(seed))
-    celf = cim.celf(model, budget, list(graph), SELECTION_SIMULATIONS, 1.0)
+    celf = cim.celf(
+        IncrementalSimulator(model, SELECTION_SIMULATIONS), budget, list(graph), 1.0
+    )
 
     # These only read these attributes to label their results.
     graph.name, graph.weighting_scheme = "synthetic", "synthetic"
