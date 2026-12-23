@@ -167,14 +167,16 @@ def make_model(
     )
 
 
-def get_partition(graph: ArrayGraph, random_seed: int) -> tuple[np.ndarray, float]:
+def get_partition(
+    graph: ArrayGraph, random_seed: int, resolution: float = 1.0
+) -> tuple[np.ndarray, float]:
     """Returns the community of every node, and the modularity."""
     edges = np.column_stack([graph.sources, graph.neighbors])
     partition = la.find_partition(
         ig.Graph(n=len(graph.starts) - 1, edges=edges, directed=True),
         la.RBConfigurationVertexPartition,
         weights=graph.out_probs.tolist(),
-        resolution_parameter=1.0,
+        resolution_parameter=resolution,
         seed=random_seed,
     )
     quality = partition.quality() / graph.out_probs.sum()
