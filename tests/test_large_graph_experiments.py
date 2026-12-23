@@ -7,6 +7,7 @@ from pathlib import Path
 import networkx as nx
 import numpy as np
 import pytest
+from cynetdiff.models import IncrementalSimulator
 from cynetdiff.utils import networkx_to_ic_model, set_activation_weighted_cascade
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -140,6 +141,15 @@ def test_cached_partition(
     # The default weights are the activation probabilities, and are in the first entry.
     lg.get_cached_partition(arrays, 1, weights=arrays.out_probs)
     assert len(list(tmp_path.glob("*/*.pickle"))) == 4
+
+
+def test_celf(graphs: tuple[nx.DiGraph, lg.ArrayGraph]) -> None:
+    graph, arrays = graphs
+    model, _ = networkx_to_ic_model(graph, rng=np.random.default_rng(1))
+    expected = cim.celf(IncrementalSimulator(model, 500), 10, list(graph), 1.0)
+    _, seeds = lg.celf(arrays, 10, 500, 1)
+    # The random numbers are the same, so this is exact.
+    assert seeds == [node for _, node in expected]
 
 
 def test_get_budgets() -> None:

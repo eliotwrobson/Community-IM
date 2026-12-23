@@ -27,6 +27,15 @@ import community_im_main as cim
 from experiment_cache import get_or_compute
 from native import compile_native, diffusion_degrees_csr, imm_csr
 
+ALGORITHMS = [
+    "degree",
+    "degree-discount",
+    "imm",
+    "celf",
+    "community-im",
+    "community-im++",
+]
+
 # URL and SHA-256 of each edge list.
 DATASETS: dict[str, tuple[str, str]] = {
     "deezer": (
@@ -311,6 +320,29 @@ def community_im(
     return diffusion_degree_time, times, seeds
 
 
+def celf(
+    graph: ArrayGraph,
+    budget: int,
+    num_trials: int,
+    random_seed: int,
+    *,
+    num_threads: int = 1,
+) -> tuple[list[float], list[int]]:
+    """Returns the time until each seed, and the seeds."""
+    start_time = time.perf_counter()
+    model = make_model(graph.starts, graph.neighbors, graph.out_probs, random_seed)
+    # The whole network is a single community.
+    return cim.select_nested_seeds(
+        model,
+        [list(range(len(graph.starts) - 1))],
+        budget,
+        num_trials,
+        1.0,
+        start_time=start_time,
+        num_threads=num_threads,
+    )
+
+
 def get_budgets(
     num_nodes: int, budgets: list[int], fractions: list[float]
 ) -> list[int]:
@@ -331,6 +363,9 @@ def main() -> None:
         nargs="*",
         default=[0.001, 0.005, 0.01, 0.02, 0.05],
         help="Additional budgets, as fractions of the number of nodes.",
+    )
+    parser.add_argument(
+        "--algorithms", nargs="+", choices=ALGORITHMS, default=ALGORITHMS
     )
     parser.add_argument("--simulations", type=int, default=1000)
     parser.add_argument("--epsilon", type=float, default=0.1)
@@ -359,7 +394,9 @@ def main() -> None:
     print(common, flush=True)
 
     # Every algorithm is evaluated for every budget.
-    progress: tldm[t.Any] = tldm(total=5 * len(args.budgets), desc=args.graph)
+    progress: tldm[t.Any] = tldm(
+        total=len(args.algorithms) * len(args.budgets), desc=args.graph
+    )
 
     def evaluate(result: cim.ExperimentResult, budgets: list[int]) -> None:
         for k in budgets:
@@ -375,68 +412,95 @@ def main() -> None:
             tldm.write(f"{name} k={k}: {influence:.1f} in {seconds:.1f}s")
             progress.update()
 
-    start_time = time.perf_counter()
-    seeds = list(map(int, np.argsort(-graph.degrees, kind="stable")[:budget]))
-    times = [time.perf_counter() - start_time] * budget
-    evaluate(cim.ExperimentResult("degree", times, seeds=seeds, **common), args.budgets)
-
-    start_time = time.perf_counter()
-    seeds = degree_discount(graph, budget)
-    times = [time.perf_counter() - start_time] * budget
-    evaluate(
-        cim.ExperimentResult("degree-discount", times, seeds=seeds, **common),
-        args.budgets,
-    )
-
-    for k in args.budgets:
+    if "degree" in args.algorithms:
         start_time = time.perf_counter()
-        seeds = imm_csr(
-            graph.starts,
-            graph.neighbors,
-            graph.in_probs,
-            k,
-            args.epsilon,
-            random_seed=args.seed,
+        seeds = list(map(int, np.argsort(-graph.degrees, kind="stable")[:budget]))
+        times = [time.perf_counter() - start_time] * budget
+        evaluate(
+            cim.ExperimentResult("degree", times, seeds=seeds, **common), args.budgets
         )
-        times = [time.perf_counter() - start_time] * k
-        result = cim.ExperimentResult(
-            "imm", times, seeds=seeds, imm_epsilon=args.epsilon, **common
+
+    if "degree-discount" in args.algorithms:
+        start_time = time.perf_counter()
+        seeds = degree_discount(graph, budget)
+        times = [time.perf_counter() - start_time] * budget
+        evaluate(
+            cim.ExperimentResult("degree-discount", times, seeds=seeds, **common),
+            args.budgets,
         )
-        evaluate(result, [k])
 
-    community, quality, partition_time = get_cached_partition(graph, args.seed)
-    crossing = int((community[graph.sources] != community[graph.neighbors]).sum())
-    tldm.write(
-        f"modularity={quality:.3f} crossing={crossing / len(graph.neighbors):.3f}"
-    )
+    if "imm" in args.algorithms:
+        for k in args.budgets:
+            start_time = time.perf_counter()
+            seeds = imm_csr(
+                graph.starts,
+                graph.neighbors,
+                graph.in_probs,
+                k,
+                args.epsilon,
+                random_seed=args.seed,
+            )
+            times = [time.perf_counter() - start_time] * k
+            result = cim.ExperimentResult(
+                "imm", times, seeds=seeds, imm_epsilon=args.epsilon, **common
+            )
+            evaluate(result, [k])
 
-    for use_diffusion_degree in (False, True):
-        diffusion_degree_time, times, seeds = community_im(
+    if "celf" in args.algorithms:
+        times, seeds = celf(
             graph,
-            community,
             budget,
             args.simulations,
             args.seed,
-            use_diffusion_degree=use_diffusion_degree,
             num_threads=args.selection_threads,
         )
         result = cim.ExperimentResult(
-            "community-im",
+            "celf",
             times,
             seeds=seeds,
-            use_diffusion_degree=use_diffusion_degree,
-            partition_method="RBConfigurationVertexPartition",
-            partition_time_taken=partition_time,
-            diffusion_degree_time_taken=diffusion_degree_time,
-            quality=quality,
-            num_communities=int(community.max()) + 1,
-            num_edges_removed=crossing,
-            resolution_parameter=1.0,
             marginal_gain_error=1.0,
             selection_threads=args.selection_threads,
             **common,
         )
         evaluate(result, args.budgets)
+
+    if {"community-im", "community-im++"}.intersection(args.algorithms):
+        community, quality, partition_time = get_cached_partition(graph, args.seed)
+        crossing = int((community[graph.sources] != community[graph.neighbors]).sum())
+        tldm.write(
+            f"modularity={quality:.3f} crossing={crossing / len(graph.neighbors):.3f}"
+        )
+
+        for use_diffusion_degree in (False, True):
+            if "community-im" + "++" * use_diffusion_degree not in args.algorithms:
+                continue
+
+            diffusion_degree_time, times, seeds = community_im(
+                graph,
+                community,
+                budget,
+                args.simulations,
+                args.seed,
+                use_diffusion_degree=use_diffusion_degree,
+                num_threads=args.selection_threads,
+            )
+            result = cim.ExperimentResult(
+                "community-im",
+                times,
+                seeds=seeds,
+                use_diffusion_degree=use_diffusion_degree,
+                partition_method="RBConfigurationVertexPartition",
+                partition_time_taken=partition_time,
+                diffusion_degree_time_taken=diffusion_degree_time,
+                quality=quality,
+                num_communities=int(community.max()) + 1,
+                num_edges_removed=crossing,
+                resolution_parameter=1.0,
+                marginal_gain_error=1.0,
+                selection_threads=args.selection_threads,
+                **common,
+            )
+            evaluate(result, args.budgets)
 
     progress.close()
 
