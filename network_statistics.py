@@ -22,11 +22,15 @@ from native import diffusion_degrees_csr
 def spectral_gap(graph: lg.ArrayGraph) -> float:
     """
     Second smallest eigenvalue of the normalized Laplacian of the largest component. A
-    large value means that the graph is an expander.
+    large value means that the graph is an expander. The weight of an edge is the sum of
+    the activation probabilities in both directions.
     """
     n = len(graph.starts) - 1
-    ones = np.ones(len(graph.neighbors))
-    adjacency = sparse.csr_matrix((ones, graph.neighbors, graph.starts), shape=(n, n))
+    # These graphs have both directions of every edge.
+    weights = graph.out_probs + graph.in_probs
+    adjacency = sparse.csr_matrix(
+        (weights, graph.neighbors, graph.starts), shape=(n, n)
+    )
     _, labels = connected_components(adjacency, directed=False)
     largest = np.flatnonzero(labels == np.bincount(labels).argmax())
     adjacency = adjacency[largest][:, largest]
@@ -64,10 +68,12 @@ def two_hop_influence(
 
 
 def expansion(graph: lg.ArrayGraph, community: np.ndarray) -> float:
-    """
-    Fraction of edges between communities. This is the same as the average conductance
-    of the communities, weighted by their volume.
-    """
+    """Fraction of the total activation probability on edges between communities."""
+    crossing = community[graph.sources] != community[graph.neighbors]
+    return float(graph.out_probs[crossing].sum() / graph.out_probs.sum())
+
+
+def unweighted_expansion(graph: lg.ArrayGraph, community: np.ndarray) -> float:
     return float((community[graph.sources] != community[graph.neighbors]).mean())
 
 
@@ -112,6 +118,7 @@ def main() -> None:
                 "modularity": float(modularity),
                 "communities": int(community.max()) + 1,
                 "expansion": expansion(graph, community),
+                "unweighted expansion": unweighted_expansion(graph, community),
                 "misranking": {
                     k: misranking(influence, internal_influence, k)
                     for k in args.budgets

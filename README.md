@@ -12,6 +12,7 @@ The Community-IM++ experiments are:
 - `large_graph_experiments.py`: networks with millions of nodes.
 - `network_statistics.py`: statistics that explain when Community-IM++ helps.
 - `resolution_experiments.py`: effect of the resolution of the partition.
+- `clustering_experiments.py`: effect of the edge weights used to find the partition.
 - `make_paper_figures.py`: writes the figures and tables of the paper from the results.
 
 These need a C++ compiler, for the parts in `native.cpp`.

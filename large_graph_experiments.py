@@ -168,18 +168,26 @@ def make_model(
 
 
 def get_partition(
-    graph: ArrayGraph, random_seed: int, resolution: float = 1.0
+    graph: ArrayGraph,
+    random_seed: int,
+    resolution: float = 1.0,
+    weights: np.ndarray | None = None,
 ) -> tuple[np.ndarray, float]:
-    """Returns the community of every node, and the modularity."""
+    """
+    Returns the community of every node, and the modularity. By default, the weights of
+    the edges are the activation probabilities.
+    """
+    if weights is None:
+        weights = graph.out_probs
     edges = np.column_stack([graph.sources, graph.neighbors])
     partition = la.find_partition(
         ig.Graph(n=len(graph.starts) - 1, edges=edges, directed=True),
         la.RBConfigurationVertexPartition,
-        weights=graph.out_probs.tolist(),
+        weights=weights.tolist(),
         resolution_parameter=resolution,
         seed=random_seed,
     )
-    quality = partition.quality() / graph.out_probs.sum()
+    quality = partition.quality() / weights.sum()
     return np.array(partition.membership, dtype=np.int32), quality
 
 

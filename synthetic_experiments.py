@@ -182,17 +182,22 @@ def get_properties(graph: nx.DiGraph, partition: Partition) -> dict[str, float]:
     community = {node: i for i, part in enumerate(partition) for node in part}
     undirected = graph.to_undirected()
 
-    # Normalized Laplacian, treating isolated nodes as having degree one.
+    # Normalized Laplacian without edge weights, treating isolated nodes as having degree
+    # one.
     adjacency = nx.to_numpy_array(undirected, weight=None)
     scale = np.maximum(adjacency.sum(axis=1), 1.0) ** -0.5
     laplacian = np.eye(len(graph)) - scale[:, None] * adjacency * scale
 
-    crossing = sum(community[u] != community[v] for u, v in graph.edges())
+    # Weighted by the activation probabilities
+    crossing = total = 0.0
+    for u, v, prob in graph.edges(data="activation_prob"):
+        total += prob
+        crossing += prob * (community[u] != community[v])
 
     return {
         "communities": len(partition),
         "modularity": nx.community.modularity(undirected, partition),
-        "inter-community edge fraction": crossing / graph.number_of_edges(),
+        "expansion": crossing / total,
         # Second smallest eigenvalue. By Cheeger's inequality, a large value means
         # that the graph has no sparse cut, so no strong community structure.
         "spectral gap": float(np.linalg.eigvalsh(laplacian)[1]),

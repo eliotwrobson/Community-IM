@@ -6,8 +6,10 @@ Points are means over random seeds, and error bars are 95% confidence intervals.
 Usage:
     uv run python make_paper_figures.py RESULT_FILE FIGURE_FOLDER
         [--synthetic FILE ...] [--statistics FILE ...]
+        [--resolution FILE ...] [--clustering FILE ...]
 
-The optional files are the outputs of synthetic_experiments.py and network_statistics.py.
+The optional files are the outputs of synthetic_experiments.py, network_statistics.py,
+resolution_experiments.py, and clustering_experiments.py.
 """
 
 import argparse
@@ -165,7 +167,7 @@ def make_structure_figure(synthetic_files: list[str]) -> str:
                     / influence["community-im"]["mean"]
                     - 1
                 )
-                cut = r["properties"]["inter-community edge fraction"]
+                cut = r["properties"]["expansion"]
                 points[r["weighting"]].add((round(cut, 4), round(gain, 4)))
 
     lines = [
@@ -173,7 +175,7 @@ def make_structure_figure(synthetic_files: list[str]) -> str:
         r"\begin{axis}[width=0.95\columnwidth, height=5.2cm, legend cell align={left},",
         "legend style={font=\\scriptsize, at={(0.03,0.97)}, anchor=north west},",
         "tick align=outside, tick pos=left, xmajorgrids, ymajorgrids, xmin=0,",
-        r"xlabel={Fraction of edges between communities},",
+        r"xlabel={Expansion},",
         r"ylabel={Relative gain (\%)}]",
     ]
     for weighting, (label, color, mark) in WEIGHTINGS.items():
@@ -217,6 +219,7 @@ def load_statistics(files: list[str]) -> dict[str, dict[str, t.Any]]:
             "spectral gap": data["spectral gap"],
             "modularity": np.mean([p["modularity"] for p in parts]),
             "expansion": np.mean([p["expansion"] for p in parts]),
+            "unweighted expansion": np.mean([p["unweighted expansion"] for p in parts]),
             "misranking": {
                 int(k): 100 * np.mean([p["misranking"][k] for p in parts])
                 for k in parts[0]["misranking"]
@@ -279,6 +282,58 @@ def make_table(influence: Values, statistics: dict[str, dict[str, t.Any]]) -> st
     return "\n".join([*lines, ""])
 
 
+def group_results(
+    files: list[str], key: str
+) -> dict[str, dict[t.Any, list[dict[str, t.Any]]]]:
+    groups: dict[str, t.Any] = defaultdict(lambda: defaultdict(list))
+    for file_name in files:
+        with open(file_name) as f:
+            for result in json.load(f):
+                groups[result["graph"]][result[key]].append(result)
+    return {graph: groups[graph] for graph in NAMES if graph in groups}
+
+
+def make_resolution_table(files: list[str]) -> str:
+    lines = []
+    for graph, by_resolution in group_results(files, "resolution").items():
+        for i, (resolution, results) in enumerate(sorted(by_resolution.items())):
+            old = np.array([r["community-im"] for r in results])
+            new = np.array([r["community-im++"] for r in results])
+            cells = [
+                NAMES[graph] if i == 0 else "",
+                f"{resolution:g}",
+                f"{np.mean([r['expansion'] for r in results]):.2f}",
+                f"{100 * np.mean([r['misranking'] for r in results]):.1f}",
+                f"{old.mean():,.0f}",
+                f"{new.mean():,.0f}",
+                f"${100 * (new / old - 1).mean():+.1f}$",
+            ]
+            lines.append(" & ".join(cells) + r" \\")
+        lines[-1] += r" \hline"
+    return "\n".join([*lines, ""])
+
+
+def make_clustering_table(files: list[str]) -> str:
+    """Compares clustering weights: activation probabilities, and sender influence."""
+    k = str(EXPLANATION_BUDGET)
+    lines = []
+    for graph, by_weights in group_results(files, "clustering weights").items():
+        cells = [NAMES[graph]]
+        pair = [by_weights[name] for name in ("activation", "sender")]
+        for get, scale, form in (
+            (lambda r: r["expansion"], 1, ".2f"),
+            (lambda r: r["misranking"][k], 100, ".1f"),
+            (lambda r: r["community-im"]["influence"][k], 1, ",.0f"),
+            (lambda r: r["community-im++"]["influence"][k], 1, ",.0f"),
+        ):
+            cells += [
+                format(scale * np.mean([get(r) for r in results]), form)
+                for results in pair
+            ]
+        lines.append(" & ".join(cells) + r" \\ \hline")
+    return "\n".join([*lines, ""])
+
+
 def rank_correlation(x: list[float], y: list[float]) -> float:
     """Spearman's correlation. Tied values get their average rank."""
 
@@ -327,6 +382,8 @@ def main() -> None:
     parser.add_argument("figure_folder")
     parser.add_argument("--synthetic", nargs="+", default=[])
     parser.add_argument("--statistics", nargs="+", default=[])
+    parser.add_argument("--resolution", nargs="+", default=[])
+    parser.add_argument("--clustering", nargs="+", default=[])
     args = parser.parse_args()
 
     def write(name: str, content: str) -> None:
@@ -339,6 +396,12 @@ def main() -> None:
 
     if args.synthetic:
         write("structure-plot.tex", make_structure_figure(args.synthetic))
+
+    if args.resolution:
+        write("resolution-table.tex", make_resolution_table(args.resolution))
+
+    if args.clustering:
+        write("clustering-table.tex", make_clustering_table(args.clustering))
 
     if args.statistics:
         statistics = load_statistics(args.statistics)
@@ -366,7 +429,12 @@ def main() -> None:
                         ),
                         *(
                             (x, [statistics[g][x] for g in graphs])
-                            for x in ("expansion", "spectral gap", "modularity")
+                            for x in (
+                                "expansion",
+                                "unweighted expansion",
+                                "spectral gap",
+                                "modularity",
+                            )
                         ),
                     )
                 ),

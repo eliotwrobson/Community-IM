@@ -21,19 +21,24 @@ def test_expansion_bound(seed: int) -> None:
     graph = nx.barabasi_albert_graph(200, 3, seed=seed)
     arrays = lg.make_graph(np.array(graph.edges))
     community = random_partition(200, seed)
-    laplacian = nx.normalized_laplacian_matrix(graph, nodelist=range(200)).toarray()
+    probs = np.zeros((200, 200))
+    probs[arrays.sources, arrays.neighbors] = arrays.out_probs
+    # Weighted cascade: the probabilities of the edges into every node add up to one.
+    assert probs.sum(axis=0) == pytest.approx(1.0)
+
+    weights = probs + probs.T
+    volumes = weights.sum(axis=1)
+    laplacian = np.eye(200) - weights / np.sqrt(np.outer(volumes, volumes))
     gap = ns.spectral_gap(arrays)
     assert gap == pytest.approx(np.linalg.eigvalsh(laplacian)[1], abs=1e-3)
 
-    volumes = np.bincount(community, weights=arrays.degrees)
-    shares = volumes / volumes.sum()
-    # Average conductance, weighted by volume
-    parts = [np.flatnonzero(community == i) for i in range(4)]
-    cuts = [nx.cut_size(graph, part) for part in parts]
+    is_crossing = community[:, None] != community[None, :]
     expansion = ns.expansion(arrays, community)
-    assert expansion == pytest.approx(sum(cuts) / volumes.sum())
+    assert expansion == pytest.approx(probs[is_crossing].sum() / probs.sum())
     # The bound from the paper
+    shares = np.bincount(community, weights=volumes) / volumes.sum()
     assert expansion >= gap * (1 - (shares**2).sum()) - 1e-6
+    assert ns.unweighted_expansion(arrays, community) != pytest.approx(expansion)
 
 
 def test_two_hop_influence() -> None:
