@@ -23,10 +23,13 @@ T_QUANTILES = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2
 SERIES = {
     ("degree", False): ("Degree", "148,103,189", "triangle*"),
     ("degree-discount", False): ("Degree-Discount", "214,39,40", "diamond*"),
+    ("imm", False): ("IMM", "140,86,75", "x"),
     ("celf", False): ("CELF", "31,119,180", "square*"),
     ("community-im", False): ("Community-IM", "255,127,14", "o"),
     ("community-im", True): ("Community-IM++", "44,160,44", "*"),
 }
+# IMM is only shown for this value, if there are results for several.
+IMM_EPSILON = 0.1
 FOLDERS = {"weighted_cascade": "ic-wc", "trivalency": "ic-tv"}
 
 Values = dict[tuple[str, str], dict[tuple[str, bool], dict[int, list[float]]]]
@@ -38,6 +41,8 @@ def load(result_file: str, field: str) -> Values:
 
     values: Values = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
     for result in results:
+        if result.get("imm epsilon") not in (None, IMM_EPSILON):
+            continue
         setting = (result["graph"], result["weighting scheme"])
         algorithm = (result["algorithm"], result["use diffusion degree"])
         values[setting][algorithm][result["budget"]].append(result[field])

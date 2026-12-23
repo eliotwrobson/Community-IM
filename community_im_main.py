@@ -23,6 +23,7 @@ from depqdict import DepqDict
 
 import dataset_manager as dm
 from experiment_cache import get_or_compute
+from imm import compile_imm, imm
 
 DictPartition = dict[int, list[int]]
 PartitionMethod = t.Literal["RBConfigurationVertexPartition", "CPMVertexPartition"]
@@ -52,6 +53,7 @@ class ExperimentResult:
     num_communities: int | None = None
     num_edges_removed: int = 0
     resolution_parameter: float | None = None
+    imm_epsilon: float | None = None
 
 
 def write_benchmark_result(
@@ -97,6 +99,7 @@ def write_benchmark_result(
         "resolution parameter": result.resolution_parameter,
         "num communities": result.num_communities,
         "num edges removed": result.num_edges_removed,
+        "imm epsilon": result.imm_epsilon,
     }
 
     data["results"].append(result_dict)
@@ -554,6 +557,35 @@ def degree_discount_runner(
     )
 
 
+def imm_runner(
+    graph: nx.DiGraph,
+    budget: int,
+    epsilon: float,
+    *,
+    random_seed: int = RANDOM_SEED_DEFAULT,
+) -> ExperimentResult:
+    """
+    The number of samples that IMM uses depends on the budget. So unlike the results of
+    the other algorithms, this one is only valid for the given budget.
+    """
+    compile_imm()
+
+    start_time = time.perf_counter()
+    seeds = imm(graph, budget, epsilon, random_seed=random_seed)
+    end_time = time.perf_counter()
+
+    return ExperimentResult(
+        algorithm="imm",
+        times_taken=[end_time - start_time] * budget,
+        graph=graph.name,
+        num_nodes=graph.number_of_nodes(),
+        num_edges=graph.number_of_edges(),
+        weighting_scheme=graph.weighting_scheme,
+        seeds=seeds,
+        imm_epsilon=epsilon,
+    )
+
+
 def evaluate_influence(
     model: IndependentCascadeModel,
     seeds: list[int],
@@ -602,9 +634,13 @@ def main() -> None:
             graph, rng=np.random.default_rng(random_seed + 1)
         )
 
-        def evaluate(result: ExperimentResult, num_samples: int = 0) -> None:
+        def evaluate(
+            result: ExperimentResult,
+            num_samples: int = 0,
+            result_budgets: list[int] = budgets,
+        ) -> None:
             """Write results as they are found, so partial runs are still usable."""
-            for budget in budgets:
+            for budget in result_budgets:
                 influence, std_error = evaluate_influence(
                     eval_model, result.seeds[:budget]
                 )
@@ -615,6 +651,10 @@ def main() -> None:
         print(f"Running {graph_name} {weighting_scheme} with seed {random_seed}.")
         evaluate(degree_runner(graph, max_budget))
         evaluate(degree_discount_runner(graph, max_budget))
+
+        for epsilon, budget in it.product(settings_dict["imm_epsilons"], budgets):
+            imm_result = imm_runner(graph, budget, epsilon, random_seed=random_seed)
+            evaluate(imm_result, result_budgets=[budget])
 
         for marginal_gain_error, num_samples in it.product(
             settings_dict["marginal_gain_errors"], settings_dict["num_samples"]

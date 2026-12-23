@@ -107,6 +107,29 @@ def process_sgn_epinions(file_path: str) -> nx.DiGraph:
     return sgn_epinions_graph
 
 
+def process_github(file_path: str) -> nx.DiGraph:
+    with zipfile.ZipFile(file_path, "r") as zfile:
+        with zfile.open("git_web_ml/musae_git_edges.csv") as edgefile:
+            next(edgefile)  # Skip the header
+            graph = nx.from_edgelist(
+                tuple(map(int, line.split(b","))) for line in edgefile
+            )
+
+    graph.remove_edges_from(list(nx.selfloop_edges(graph)))
+    return nx.convert_node_labels_to_integers(graph.to_directed())
+
+
+def process_edge_list(file_path: str) -> nx.DiGraph:
+    """Undirected version of a compressed edge list, without self-loops."""
+    with gzip.open(file_path, "r") as f:
+        graph = nx.from_edgelist(
+            tuple(map(int, line.split())) for line in f if not line.startswith(b"#")
+        )
+
+    graph.remove_edges_from(list(nx.selfloop_edges(graph)))
+    return nx.convert_node_labels_to_integers(graph.to_directed())
+
+
 def process_youtube(file_path: str) -> nx.DiGraph:
     """
     TODO this is really slow. Instead of making a digraph, directly turn this into CSR arrays.
@@ -159,6 +182,21 @@ def get_graph(
             "link": "https://snap.stanford.edu/data/soc-sign-epinions.txt.gz",
             "processor": process_sgn_epinions,
             "hash": "214513a32f1375695ceab7d7581e463ebe44daa573492de699b0c5d1cf3dde60",
+        },
+        "github": {
+            "link": "https://snap.stanford.edu/data/git_web_ml.zip",
+            "processor": process_github,
+            "hash": "56c0c1c2c460dc4c7bf89357b1fec020f45e2ecebab81d131d073b10e28ec031",
+        },
+        "enron": {
+            "link": "https://snap.stanford.edu/data/email-Enron.txt.gz",
+            "processor": process_edge_list,
+            "hash": "55cfead79b1f0161786179a48796c2a119bd7026a246238b257b6be9d8b69b68",
+        },
+        "slashdot": {
+            "link": "https://snap.stanford.edu/data/soc-Slashdot0902.txt.gz",
+            "processor": process_edge_list,
+            "hash": "3224079a19bc363c7f68390375dcc3c7b1866618bd528c1ade6dfb088306ddec",
         },
         "youtube": {
             "link": "https://snap.stanford.edu/data/bigdata/communities/com-youtube.ungraph.txt.gz",
