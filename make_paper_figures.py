@@ -6,10 +6,10 @@ Points are means over random seeds, and error bars are 95% confidence intervals.
 Usage:
     uv run python make_paper_figures.py RESULT_FILE FIGURE_FOLDER
         [--synthetic FILE ...] [--statistics FILE ...]
-        [--resolution FILE ...] [--clustering FILE ...]
+        [--resolution FILE ...] [--clustering FILE ...] [--tradeoff FILE ...]
 
 The optional files are the outputs of synthetic_experiments.py, network_statistics.py,
-resolution_experiments.py, and clustering_experiments.py.
+resolution_experiments.py, clustering_experiments.py, and tradeoff_experiments.py.
 """
 
 import argparse
@@ -441,6 +441,157 @@ def make_clustering_table(files: list[str]) -> str:
     return "\n".join([*lines, ""])
 
 
+HEATMAP_FRACTIONS = [0.001, 0.005, 0.01, 0.02, 0.05]
+
+# The change of the clustering, and its value
+Setting = tuple[str, float]
+
+
+def load_tradeoff(files: list[str]) -> dict[Setting, dict[str, list[dict[str, t.Any]]]]:
+    """The results for every setting and graph."""
+    settings: dict[Setting, t.Any] = defaultdict(lambda: defaultdict(list))
+    for file_name in files:
+        with open(file_name) as f:
+            for result in json.load(f):
+                setting = (result["change"], result["value"])
+                settings[setting][result["graph"]].append(result)
+    # Resolution 1 is also the clustering without any exchanged nodes.
+    settings["shuffle", 0.0] = settings["resolution", 1.0]
+    if len({frozenset(graphs) for graphs in settings.values()}) != 1:
+        raise ValueError("Every setting needs results for the same graphs.")
+    return dict(settings)
+
+
+def tradeoff_loss(
+    influence: Values,
+    graphs: dict[str, list[dict[str, t.Any]]],
+    algorithm: str,
+    fraction: float,
+) -> float:
+    """Loss compared to IMM in percent, averaged over the graphs."""
+    losses = []
+    for graph, results in graphs.items():
+        k = round(fraction * results[0]["nodes"])
+        imm = np.mean(influence[graph, "weighted_cascade"]["imm", False][k])
+        value = np.mean([r[algorithm]["influence"][str(k)] for r in results])
+        losses.append(100 * (1 - value / imm))
+    return float(np.mean(losses))
+
+
+def make_heatmap(influence: Values, files: list[str]) -> str:
+    """
+    The loss of both algorithms and their difference, for every budget and clustering.
+    """
+    settings = load_tradeoff(files)
+    lines = [
+        r"\pgfplotsset{colormap={loss}{rgb255=(255,255,255) rgb255=(127,59,8)},",
+        "colormap={difference}{rgb255=(230,97,1) rgb255=(255,255,255)",
+        "rgb255=(27,120,55)}}",
+        r"\begin{tikzpicture}",
+        r"\begin{groupplot}[",
+        "group style={group size=3 by 2, horizontal sep=0.3cm, vertical sep=1.3cm,",
+        "yticklabels at=edge left, ylabels at=edge left},",
+        r"width=0.37\textwidth, height=4.4cm, enlargelimits=false, axis on top,",
+        "tick style={draw=none}, title style={font=\\small, yshift=-0.15cm},",
+        "label style={font=\\small}, tick label style={font=\\footnotesize},",
+        r"ylabel={Seeds (\% of nodes)}, ytick={0,...,4},",
+        "yticklabels={"
+        + ",".join(f"{100 * x:g}" for x in HEATMAP_FRACTIONS)
+        + "}, nodes near coords style={font=\\scriptsize, anchor=center,",
+        "color=black, /pgf/number format/.cd, fixed, precision=1, zerofill}]",
+    ]
+    for change, xlabel, scale in (
+        ("resolution", "Resolution", 1),
+        ("shuffle", r"Exchanged nodes (\%)", 100),
+    ):
+        values = sorted(x for kind, x in settings if kind == change)
+        losses = {
+            algorithm: [
+                [
+                    tradeoff_loss(influence, settings[change, x], algorithm, fraction)
+                    for x in values
+                ]
+                for fraction in HEATMAP_FRACTIONS
+            ]
+            for algorithm in ("community-im", "community-im++")
+        }
+        old, new = (np.array(x) for x in losses.values())
+        for title, matrix, colors in (
+            (r"Loss of Community-IM (\%)", old, "loss, point meta min=0"),
+            (r"Loss of Community-IM++ (\%)", new, "loss, point meta min=0"),
+            (
+                "Advantage of Community-IM++",
+                old - new,
+                "difference, point meta min=-15",
+            ),
+        ):
+            labels = ",".join(f"{scale * x:g}" for x in values)
+            options = (
+                f"xlabel={{{xlabel}}}, xtick={{0,...,{len(values) - 1}}},"
+                f"xticklabels={{{labels}}}, colormap name={colors},"
+                f"point meta max={15 if 'difference' in colors else 40}"
+            )
+            if change == "resolution":
+                options += f", title={{{title}}}"
+            lines += [
+                rf"\nextgroupplot[{options}]",
+                rf"\addplot [matrix plot*, mesh/cols={len(values)},",
+                "point meta=explicit, nodes near coords]",
+                "table [meta=loss] {",
+                "x y loss",
+                *(
+                    # Avoid "-0.0"
+                    f"{x} {y} {round(value, 1) + 0.0:.1f}"
+                    for (y, x), value in np.ndenumerate(matrix)
+                ),
+                "};",
+            ]
+    return "\n".join([*lines, r"\end{groupplot}", r"\end{tikzpicture}", ""])
+
+
+def make_estimate_figure(files: list[str]) -> str:
+    """
+    How far the influence that Community-IM++ believes it has is from its influence.
+    """
+    settings = load_tradeoff(files)
+    lines = [
+        r"\begin{tikzpicture}",
+        r"\begin{axis}[width=0.95\columnwidth, height=5cm, legend cell align={left},",
+        "legend style={font=\\scriptsize, at={(0.5,1.03)}, anchor=south, draw=none},",
+        "legend columns=2, tick align=outside, tick pos=left, xmode=log,",
+        r"xlabel={Seeds (\% of nodes)}, ylabel={Error of the estimate (\%)},",
+        "xtick={" + ",".join(f"{100 * x:g}" for x in HEATMAP_FRACTIONS) + "},",
+        "log ticks with fixed point, xmajorgrids, ymajorgrids,",
+        r"extra y ticks={0}, extra y tick labels={}, extra y tick style={grid style={black}}]",
+    ]
+    for i, (setting, label, color, mark) in enumerate(
+        (
+            (("resolution", 0.1), "Resolution 0.1", "31,119,180", "square*"),
+            (("resolution", 1.0), "Resolution 1", "44,160,44", "*"),
+            (("resolution", 100.0), "Resolution 100", "255,127,14", "triangle*"),
+            (("shuffle", 0.4), r"40\% exchanged", "148,103,189", "diamond*"),
+        )
+    ):
+        lines += [
+            rf"\definecolor{{estimate{i}}}{{RGB}}{{{color}}}",
+            rf"\addplot [thick, color=estimate{i}, mark={mark}, mark size=1.6]",
+            "coordinates {",
+        ]
+        for fraction in HEATMAP_FRACTIONS:
+            errors = []
+            for results in settings[setting].values():
+                k = str(round(fraction * results[0]["nodes"]))
+                data = [r["community-im++"] for r in results]
+                errors.append(
+                    np.mean(
+                        [100 * (d["estimate"][k] / d["influence"][k] - 1) for d in data]
+                    )
+                )
+            lines.append(f"({100 * fraction:g},{np.mean(errors):.3f})")
+        lines += ["};", rf"\addlegendentry{{{label}}}"]
+    return "\n".join([*lines, r"\end{axis}", r"\end{tikzpicture}", ""])
+
+
 def rank_correlation(x: list[float], y: list[float]) -> float:
     """Spearman's correlation. Tied values get their average rank."""
 
@@ -491,6 +642,7 @@ def main() -> None:
     parser.add_argument("--statistics", nargs="+", default=[])
     parser.add_argument("--resolution", nargs="+", default=[])
     parser.add_argument("--clustering", nargs="+", default=[])
+    parser.add_argument("--tradeoff", nargs="+", default=[])
     args = parser.parse_args()
 
     def write(name: str, content: str) -> None:
@@ -510,6 +662,10 @@ def main() -> None:
 
     if args.clustering:
         write("clustering-table.tex", make_clustering_table(args.clustering))
+
+    if args.tradeoff:
+        write("tradeoff-heatmap.tex", make_heatmap(influence, args.tradeoff))
+        write("estimate-plot.tex", make_estimate_figure(args.tradeoff))
 
     if args.statistics:
         statistics = load_statistics(args.statistics)
