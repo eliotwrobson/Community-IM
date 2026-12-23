@@ -3,8 +3,8 @@ import os
 
 import networkx as nx
 import pandas as pd
-import tqdm
 from cynetdiff.utils import networkx_to_ic_model
+from tldm import tldm
 
 import dataset_manager as dm
 import frac_influence as fi
@@ -83,8 +83,8 @@ def fractional_im_experiments() -> None:
 
     graph_runtime_info = []
 
-    for seed_dict, lim_time in tqdm.tqdm(
-        zip(lim_seeds, lim_times), total=len(lim_seeds)
+    for seed_dict, lim_time in tldm(
+        zip(lim_seeds, lim_times), total=len(lim_seeds), desc="Budgets"
     ):
         seed_vals = sorted(seed_dict.values(), reverse=True)
         mle_seed_dict = dict(zip(vertices, seed_vals))

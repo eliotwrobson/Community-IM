@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 import pooch
 from cynetdiff.models import IndependentCascadeModel
+from tldm import tldm
 
 import community_im_main as cim
 from experiment_cache import get_or_compute
@@ -357,6 +358,9 @@ def main() -> None:
     }
     print(common, flush=True)
 
+    # Every algorithm is evaluated for every budget.
+    progress: tldm[t.Any] = tldm(total=5 * len(args.budgets), desc=args.graph)
+
     def evaluate(result: cim.ExperimentResult, budgets: list[int]) -> None:
         for k in budgets:
             influence, std_error = cim.evaluate_influence(
@@ -368,7 +372,8 @@ def main() -> None:
             seconds = result.times_taken[k - 1] + result.partition_time_taken
             seconds += result.diffusion_degree_time_taken
             name = result.algorithm + "++" * result.use_diffusion_degree
-            print(f"{name} k={k}: {influence:.1f} in {seconds:.1f}s", flush=True)
+            tldm.write(f"{name} k={k}: {influence:.1f} in {seconds:.1f}s")
+            progress.update()
 
     start_time = time.perf_counter()
     seeds = list(map(int, np.argsort(-graph.degrees, kind="stable")[:budget]))
@@ -401,7 +406,9 @@ def main() -> None:
 
     community, quality, partition_time = get_cached_partition(graph, args.seed)
     crossing = int((community[graph.sources] != community[graph.neighbors]).sum())
-    print(f"modularity={quality:.3f} crossing={crossing / len(graph.neighbors):.3f}")
+    tldm.write(
+        f"modularity={quality:.3f} crossing={crossing / len(graph.neighbors):.3f}"
+    )
 
     for use_diffusion_degree in (False, True):
         diffusion_degree_time, times, seeds = community_im(
@@ -430,6 +437,8 @@ def main() -> None:
             **common,
         )
         evaluate(result, args.budgets)
+
+    progress.close()
 
 
 if __name__ == "__main__":

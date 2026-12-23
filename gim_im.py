@@ -9,9 +9,9 @@ import time
 from collections import defaultdict
 
 import networkx as nx
-import tqdm
 from cynetdiff.utils import networkx_to_ic_model
 from depqdict import DepqDict
+from tldm import trange
 
 from frac_influence import compute_fractional_influence_linear
 
@@ -100,7 +100,7 @@ def gim_im(
             * node_scaling[node],
             node,
         )
-        for node in tqdm.trange(num_nodes)
+        for node in trange(num_nodes, desc="First pass")
     ]
 
     heapq.heapify(marg_gain_heap)

@@ -2,9 +2,9 @@ import heapq
 import typing as t
 
 import networkx as nx
-import tqdm
 from cynetdiff.models import DiffusionModel
 from cynetdiff.utils import networkx_to_ic_model
+from tldm import tldm, trange
 
 DiffusionGraphT = t.Union[nx.Graph, nx.DiGraph]
 
@@ -76,7 +76,7 @@ def celf_im(
 
     # First, compute all marginal gains
     # print("Computing initial marginal gains.")
-    for node in tqdm.tqdm(list(dir_graph.nodes())):
+    for node in tldm(list(dir_graph.nodes()), desc="First pass"):
         marg_gain.append(
             (
                 -compute_marginal_gain(
@@ -96,7 +96,7 @@ def celf_im(
     spreads = [-max_mg]
 
     # print("Performing greedy selection.")
-    for _ in tqdm.trange(k - 1):
+    for _ in trange(k - 1, desc="Selecting seeds"):
         while True:
             # TODO maybe putting back on queue is slightly faster?
             current_mg_neg, current_node = heapq.heappop(marg_gain)

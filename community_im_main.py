@@ -16,10 +16,10 @@ import igraph as ig
 import leidenalg as la
 import networkx as nx
 import numpy as np
-import tqdm
 from cynetdiff.models import IncrementalSimulator, IndependentCascadeModel
 from cynetdiff.utils import networkx_to_ic_model
 from depqdict import DepqDict
+from tldm import tldm, trange
 
 import dataset_manager as dm
 from experiment_cache import get_or_compute
@@ -124,7 +124,7 @@ def get_partition(
     partition_name = f"{graph.name}_{graph.weighting_scheme}_{partition_method}_{resolution_parameter}_{random_seed}"
 
     def compute() -> tuple[float, DictPartition, dict[int, int], float]:
-        print(f"Computing partition {partition_method}")
+        tldm.write(f"Computing partition {partition_method}")
 
         start_time = time.perf_counter()
 
@@ -193,7 +193,9 @@ def add_diffusion_degree_payoffs(
         for node, adjacency in graph.adjacency()
     }
 
-    for start_node in tqdm.tqdm(graph, total=graph.number_of_nodes()):
+    nodes: list[int] = list(graph)
+
+    for start_node in tldm(nodes, desc="Computing payoffs", leave=False):
         community = rev_partition_dict[start_node]
         route_proba_dict: defaultdict[int, float] = defaultdict(lambda: 1.0)
 
@@ -237,7 +239,7 @@ def get_graph_with_diffusion_degree_payoffs(
     cache_entry_name = f"{graph.name}_{graph.weighting_scheme}_{partition_method}_{resolution_parameter}_{random_seed}"
 
     def compute() -> tuple[float, nx.DiGraph]:
-        print("Computing community aware diffusion degree")
+        tldm.write("Computing community aware diffusion degree")
         start_time = time.perf_counter()
 
         graph_only_community_edges = add_diffusion_degree_payoffs(
@@ -255,7 +257,7 @@ def celf(
     nodes: list[int],
     marginal_gain_error: float,
     *,
-    tqdm_budget: bool = False,
+    show_progress: bool = False,
     num_threads: int = 1,
 ) -> t.Generator[tuple[float, int], None, None]:
     """
@@ -288,7 +290,11 @@ def celf(
     heapq.heapify(marg_gain)
 
     max_budget = min(max_budget, len(marg_gain))
-    budget_iterator = tqdm.trange(max_budget) if tqdm_budget else range(max_budget)
+    budget_iterator = (
+        trange(max_budget, desc="Selecting seeds", leave=False)
+        if show_progress
+        else range(max_budget)
+    )
 
     for num_seeds in budget_iterator:
         batch_size = 1
@@ -400,7 +406,7 @@ def select_nested_seeds(
     seeds: list[int] = []
     times: list[float] = []
 
-    for _ in tqdm.trange(budget):
+    for _ in trange(budget, desc="Selecting seeds", leave=False):
         next_node_pair = next(nodes_iterable, None)  # type: ignore[call-overload]
 
         if next_node_pair is None:
@@ -502,7 +508,7 @@ def celf_runner(
         budget,
         list(graph.nodes()),
         marginal_gain_error=marginal_gain_error,
-        tqdm_budget=True,
+        show_progress=True,
     )
 
     for _, seed in celf_iter:
@@ -662,16 +668,33 @@ def main() -> None:
     with open("benchmark_configs/community_im_settings.json") as f:
         settings_dict = json.load(f)
 
-    # TODO add progress indicator for total number of experiments that are being run.
-    # maybe use logging?
     budgets = sorted(settings_dict["budgets"])
     max_budget = budgets[-1]
     random_seeds = settings_dict.get("random_seeds", [RANDOM_SEED_DEFAULT])
     skip_celf = settings_dict.get("skip_celf", False)
 
-    for graph_name, weighting_scheme, random_seed in it.product(
-        settings_dict["graphs"], settings_dict["weighting_schemes"], random_seeds
-    ):
+    experiments = list(
+        it.product(
+            settings_dict["graphs"], settings_dict["weighting_schemes"], random_seeds
+        )
+    )
+
+    # Two degree-based algorithms, IMM, the variants of Community-IM, and CELF
+    num_algorithms = 2 + len(settings_dict["imm_epsilons"]) * len(budgets)
+    num_algorithms += (
+        len(settings_dict["marginal_gain_errors"])
+        * len(settings_dict["num_samples"])
+        * (
+            len(settings_dict["use_diffusion_degree"])
+            * len(settings_dict["partitioning_methods"])
+            + (not skip_celf)
+        )
+    )
+    progress: tldm[t.Any] = tldm(
+        total=len(experiments) * num_algorithms, desc="All experiments"
+    )
+
+    for graph_name, weighting_scheme, random_seed in experiments:
         graph = dm.get_graph(graph_name, weighting_scheme, random_seed=random_seed)
         eval_model, _ = networkx_to_ic_model(
             graph, rng=np.random.default_rng(random_seed + 1)
@@ -690,8 +713,11 @@ def main() -> None:
                 write_benchmark_result(
                     result, budget, influence, std_error, random_seed, num_samples
                 )
+            progress.update()
 
-        print(f"Running {graph_name} {weighting_scheme} with seed {random_seed}.")
+        progress.set_postfix_str(
+            f"{graph_name}, {weighting_scheme}, seed {random_seed}"
+        )
         evaluate(degree_runner(graph, max_budget))
         evaluate(degree_discount_runner(graph, max_budget))
 
@@ -727,6 +753,8 @@ def main() -> None:
                     random_seed=random_seed,
                 )
                 evaluate(celf_result, num_samples)
+
+    progress.close()
 
 
 if __name__ == "__main__":

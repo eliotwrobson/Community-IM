@@ -1,8 +1,8 @@
 import random
 
 import networkx as nx
-import tqdm
 from cynetdiff.models import IndependentCascadeModel
+from tldm import trange
 
 
 def compute_fractional_influence(
@@ -19,7 +19,7 @@ def compute_fractional_influence(
     seeds, probs = list(zip(*frac_alloc_dict.items()))  # Unzip dict
     model.set_seeds(seeds, probs)
 
-    for _ in tqdm.trange(num_trials):
+    for _ in trange(num_trials, desc="Simulating"):
         model.reset_model()
         model.advance_until_completion()
         total_activated += model.get_num_activated_nodes()
