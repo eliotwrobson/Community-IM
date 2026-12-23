@@ -140,3 +140,7 @@ def test_cached_partition(
     # The default weights are the activation probabilities, and are in the first entry.
     lg.get_cached_partition(arrays, 1, weights=arrays.out_probs)
     assert len(list(tmp_path.glob("*/*.pickle"))) == 4
+
+
+def test_get_budgets() -> None:
+    assert lg.get_budgets(1000, [5, 20], [0.0001, 0.005, 0.05]) == [1, 5, 20, 50]

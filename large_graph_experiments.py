@@ -310,12 +310,26 @@ def community_im(
     return diffusion_degree_time, times, seeds
 
 
+def get_budgets(
+    num_nodes: int, budgets: list[int], fractions: list[float]
+) -> list[int]:
+    relative = {max(1, round(fraction * num_nodes)) for fraction in fractions}
+    return sorted(relative.union(budgets))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("graph", choices=DATASETS)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument(
         "--budgets", type=int, nargs="+", default=[5, 20, 100, 200, 400]
+    )
+    parser.add_argument(
+        "--budget-fractions",
+        type=float,
+        nargs="*",
+        default=[0.001, 0.005, 0.01, 0.02, 0.05],
+        help="Additional budgets, as fractions of the number of nodes.",
     )
     parser.add_argument("--simulations", type=int, default=1000)
     parser.add_argument("--epsilon", type=float, default=0.1)
@@ -325,10 +339,13 @@ def main() -> None:
     # algorithms, which use one thread.
     parser.add_argument("--selection-threads", type=int, default=1)
     args = parser.parse_args()
-    budget = max(args.budgets)
 
     compile_native()
     graph = load_graph(args.graph)
+    args.budgets = get_budgets(
+        len(graph.starts) - 1, args.budgets, args.budget_fractions
+    )
+    budget = max(args.budgets)
     eval_model = make_model(
         graph.starts, graph.neighbors, graph.out_probs, args.seed + 1
     )

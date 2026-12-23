@@ -640,9 +640,6 @@ def evaluate_influence(
     """
     Returns the mean influence and its Monte Carlo standard error, estimated from
     the spread between batches.
-
-    NOTE cynetdiff sums over all trials in single precision, which loses small
-    terms once the sum exceeds 2^24. Keep batch_size * influence below that.
     """
     batches = [
         model.compute_marginal_gains(
