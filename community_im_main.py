@@ -376,11 +376,13 @@ def select_nested_seeds(
     start_time: float,
     labels: list[int] | None = None,
     num_threads: int = 1,
+    gains: list[float] | None = None,
 ) -> tuple[list[float], list[int]]:
     """
     Greedily selects seeds in all communities, for a model without edges between them.
     If the nodes of the model have been renamed, labels contains their original names.
-    Returns the time since start_time for every seed, and the seeds.
+    Returns the time since start_time for every seed, and the seeds. If gains is given,
+    the estimated marginal gain of every seed is appended to it.
     """
 
     def select_in_community(community: list[int]) -> t.Iterator[tuple[float, int]]:
@@ -416,6 +418,8 @@ def select_nested_seeds(
 
         seeds.append(next_node_pair[1])
         times.append(end_time - start_time)
+        if gains is not None:
+            gains.append(-next_node_pair[0])
 
     assert len(seeds) == budget
 

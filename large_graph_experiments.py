@@ -265,9 +265,11 @@ def community_im(
     *,
     use_diffusion_degree: bool,
     num_threads: int = 1,
+    gains: list[float] | None = None,
 ) -> tuple[float, list[float], list[int]]:
     """
     Returns the time for the diffusion degrees, the time until each seed, and the seeds.
+    If gains is given, the estimated marginal gain of every seed is appended to it.
     The number of threads does not change the seeds, except for rounding errors.
     """
     start_time = time.perf_counter()
@@ -316,6 +318,7 @@ def community_im(
         start_time=start_time,
         labels=t.cast(list[int], order.tolist()),
         num_threads=num_threads,
+        gains=gains,
     )
     return diffusion_degree_time, times, seeds
 
