@@ -8,10 +8,12 @@ Usage:
 
 import argparse
 import array
+import hashlib
 import heapq
 import time
 import typing as t
 import zipfile
+from importlib.metadata import version
 
 import igraph as ig
 import leidenalg as la
@@ -21,6 +23,7 @@ import pooch
 from cynetdiff.models import IndependentCascadeModel
 
 import community_im_main as cim
+from experiment_cache import get_or_compute
 from native import compile_native, diffusion_degrees_csr, imm_csr
 
 # URL and SHA-256 of each edge list.
@@ -191,6 +194,30 @@ def get_partition(
     return np.array(partition.membership, dtype=np.int32), quality
 
 
+def get_cached_partition(
+    graph: ArrayGraph,
+    random_seed: int,
+    resolution: float = 1.0,
+    weights: np.ndarray | None = None,
+) -> tuple[np.ndarray, float, float]:
+    """
+    Same as get_partition, but stores the result on disk. Also returns the time it took
+    to compute the partition originally.
+    """
+    if weights is None:
+        weights = graph.out_probs
+
+    def compute() -> tuple[np.ndarray, float, float]:
+        start_time = time.perf_counter()
+        community, quality = get_partition(graph, random_seed, resolution, weights)
+        return community, quality, time.perf_counter() - start_time
+
+    key = hashlib.sha256(f"{version('leidenalg')} {random_seed} {resolution}".encode())
+    for values in (graph.starts, graph.neighbors, weights):
+        key.update(np.ascontiguousarray(values).tobytes())
+    return get_or_compute("array_partitions", key.hexdigest(), compute)
+
+
 def degree_discount(graph: ArrayGraph, budget: int) -> list[int]:
     degrees = graph.degrees
     scores = degrees.astype(np.float64)
@@ -227,8 +254,12 @@ def community_im(
     random_seed: int,
     *,
     use_diffusion_degree: bool,
+    num_threads: int = 1,
 ) -> tuple[float, list[float], list[int]]:
-    """Returns the time for the diffusion degrees, and the time until each seed."""
+    """
+    Returns the time for the diffusion degrees, the time until each seed, and the seeds.
+    The number of threads does not change the seeds, except for rounding errors.
+    """
     start_time = time.perf_counter()
     payoffs = None
     if use_diffusion_degree:
@@ -238,22 +269,43 @@ def community_im(
     diffusion_degree_time = time.perf_counter() - start_time
 
     start_time = time.perf_counter()
-    sources = graph.sources
-    inside = community[sources] == community[graph.neighbors]
-    inside_degrees = np.bincount(sources[inside], minlength=len(community))
+    # Rename the nodes, so that every community is contiguous in memory. This is faster
+    # for large networks. The order within each community, and thus the result, is the same.
+    order = np.argsort(community, kind="stable")
+    names = np.empty(len(order), dtype=np.int32)
+    names[order] = np.arange(len(order), dtype=np.int32)
+
+    degrees = graph.degrees[order]
+    starts = np.concatenate([[0], np.cumsum(degrees)])
+    positions = np.repeat(graph.starts[:-1][order] - starts[:-1], degrees)
+    positions += np.arange(len(positions))
+    sources = np.repeat(np.arange(len(order), dtype=np.int32), degrees)
+    neighbors = names[graph.neighbors[positions]]
+
+    community = community[order]
+    inside = community[sources] == community[neighbors]
+    inside_degrees = np.bincount(sources[inside], minlength=len(order))
     model = make_model(
         np.concatenate([[0], np.cumsum(inside_degrees)]),
-        graph.neighbors[inside],
-        graph.out_probs[inside],
+        neighbors[inside],
+        graph.out_probs[positions[inside]],
         random_seed,
-        payoffs,
+        None if payoffs is None else payoffs[order],
     )
-    order = np.argsort(community, kind="stable")
     boundaries = np.cumsum(np.bincount(community))[:-1]
-    communities = [list(map(int, part)) for part in np.split(order, boundaries)]
+    communities = [
+        part.tolist() for part in np.split(np.arange(len(order)), boundaries)
+    ]
 
     times, seeds = cim.select_nested_seeds(
-        model, communities, budget, num_trials, 1.0, start_time=start_time
+        model,
+        communities,
+        budget,
+        num_trials,
+        1.0,
+        start_time=start_time,
+        labels=t.cast(list[int], order.tolist()),
+        num_threads=num_threads,
     )
     return diffusion_degree_time, times, seeds
 
@@ -269,6 +321,9 @@ def main() -> None:
     parser.add_argument("--epsilon", type=float, default=0.1)
     # These only make measurements that aren't timed faster.
     parser.add_argument("--evaluation-threads", type=int, default=1)
+    # This does not change the seeds, but the runtimes can't be compared to other
+    # algorithms, which use one thread.
+    parser.add_argument("--selection-threads", type=int, default=1)
     args = parser.parse_args()
     budget = max(args.budgets)
 
@@ -327,9 +382,7 @@ def main() -> None:
         )
         evaluate(result, [k])
 
-    start_time = time.perf_counter()
-    community, quality = get_partition(graph, args.seed)
-    partition_time = time.perf_counter() - start_time
+    community, quality, partition_time = get_cached_partition(graph, args.seed)
     crossing = int((community[graph.sources] != community[graph.neighbors]).sum())
     print(f"modularity={quality:.3f} crossing={crossing / len(graph.neighbors):.3f}")
 
@@ -341,6 +394,7 @@ def main() -> None:
             args.simulations,
             args.seed,
             use_diffusion_degree=use_diffusion_degree,
+            num_threads=args.selection_threads,
         )
         result = cim.ExperimentResult(
             "community-im",
@@ -355,6 +409,7 @@ def main() -> None:
             num_edges_removed=crossing,
             resolution_parameter=1.0,
             marginal_gain_error=1.0,
+            selection_threads=args.selection_threads,
             **common,
         )
         evaluate(result, args.budgets)

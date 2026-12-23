@@ -2,6 +2,7 @@
 
 import os
 import sys
+from pathlib import Path
 
 import networkx as nx
 import numpy as np
@@ -11,6 +12,7 @@ from cynetdiff.utils import networkx_to_ic_model, set_activation_weighted_cascad
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import community_im_main as cim
+import experiment_cache
 import large_graph_experiments as lg
 from native import diffusion_degrees_csr, imm, imm_csr
 
@@ -95,3 +97,46 @@ def test_community_im(
     )
     # The random numbers are the same, so this is exact.
     assert seeds == expected
+
+
+@pytest.mark.parametrize("use_diffusion_degree", [False, True])
+def test_community_im_threads(
+    graphs: tuple[nx.DiGraph, lg.ArrayGraph],
+    community: np.ndarray,
+    use_diffusion_degree: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cim, "MIN_NODES_FOR_THREADS", 1)
+    _, arrays = graphs
+    expected, seeds = (
+        lg.community_im(
+            arrays,
+            community,
+            10,
+            500,
+            1,
+            use_diffusion_degree=use_diffusion_degree,
+            num_threads=num_threads,
+        )[2]
+        for num_threads in (1, 4)
+    )
+    assert seeds == expected
+
+
+def test_cached_partition(
+    graphs: tuple[nx.DiGraph, lg.ArrayGraph],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(experiment_cache, "CACHE_FOLDER", str(tmp_path))
+    _, arrays = graphs
+    weights = np.ones(len(arrays.neighbors))
+    for args in ((1,), (2,), (1, 4.0), (1, 1.0, weights)):
+        expected, quality = lg.get_partition(arrays, *args)
+        for _ in range(2):
+            result, cached_quality, _ = lg.get_cached_partition(arrays, *args)
+            assert result.tolist() == expected.tolist()
+            assert cached_quality == quality
+    # The default weights are the activation probabilities, and are in the first entry.
+    lg.get_cached_partition(arrays, 1, weights=arrays.out_probs)
+    assert len(list(tmp_path.glob("*/*.pickle"))) == 4

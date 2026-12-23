@@ -15,6 +15,10 @@ The Community-IM++ experiments are:
 - `clustering_experiments.py`: effect of the edge weights used to find the partition.
 - `make_paper_figures.py`: writes the figures and tables of the paper from the results.
 
+For large networks, `large_graph_experiments.py --selection-threads N` and
+`clustering_experiments.py --threads N` select seeds using several threads. This does not
+change the seeds, but the runtimes can't be compared to algorithms using one thread.
+
 These need a C++ compiler, for the parts in `native.cpp`.
 
 To run the tests:

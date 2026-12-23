@@ -34,6 +34,9 @@ RANDOM_SEED_DEFAULT = 12345
 # Largest number of nodes that CELF updates with the same simulations.
 MAX_CELF_BATCH_SIZE = 256
 
+# CELF only uses several threads if there are at least this many nodes.
+MIN_NODES_FOR_THREADS = 1000
+
 
 @dataclass
 class ExperimentResult:
@@ -54,6 +57,7 @@ class ExperimentResult:
     num_edges_removed: int = 0
     resolution_parameter: float | None = None
     imm_epsilon: float | None = None
+    selection_threads: int = 1
 
 
 def write_benchmark_result(
@@ -100,6 +104,7 @@ def write_benchmark_result(
         "num communities": result.num_communities,
         "num edges removed": result.num_edges_removed,
         "imm epsilon": result.imm_epsilon,
+        "selection threads": result.selection_threads,
     }
 
     data["results"].append(result_dict)
@@ -252,10 +257,13 @@ def celf(
     marginal_gain_error: float,
     *,
     tqdm_budget: bool = False,
+    num_threads: int = 1,
 ) -> t.Generator[tuple[float, int], None, None]:
     """
     marginal_gain_error: The amount of slack allowed in the computation of marginal gain.
     Potentially introduces some small error, but likely worth the runtime gains.
+
+    num_threads: Does not change the result, except for rounding errors.
 
     Yields (negated marginal gain, node) pairs in the order nodes are selected.
     Code adapted from this blog post:
@@ -267,9 +275,15 @@ def celf(
             f"Invalid marg_gain_error {marginal_gain_error}, must be at least 1.0."
         )
 
+    # Starting threads takes longer than the simulations in a small community.
+    if len(nodes) < MIN_NODES_FOR_THREADS:
+        num_threads = 1
+
     # First, compute the influence of every node on its own. Entries are
     # (negated gain, node, size of the seed set the gain was computed against).
-    gains = model.compute_candidate_gains([], nodes, num_trials)[1:]
+    gains = model.compute_candidate_gains(
+        [], nodes, num_trials, num_threads=num_threads
+    )[1:]
     marg_gain = [(-gain, node, 0) for gain, node in zip(gains, nodes, strict=True)]
     heapq.heapify(marg_gain)
 
@@ -297,7 +311,9 @@ def celf(
                 batch.append(heapq.heappop(marg_gain)[1])
             batch_size = min(2 * batch_size, MAX_CELF_BATCH_SIZE)
 
-            gains = model.compute_candidate_gains(seeds, batch, num_trials)[1:]
+            gains = model.compute_candidate_gains(
+                seeds, batch, num_trials, num_threads=num_threads
+            )[1:]
             neg_mg, current_node = min(zip((-gain for gain in gains), batch))
 
             for gain, node in zip(gains, batch, strict=True):
@@ -355,22 +371,29 @@ def select_nested_seeds(
     marginal_gain_error: float,
     *,
     start_time: float,
+    labels: list[int] | None = None,
+    num_threads: int = 1,
 ) -> tuple[list[float], list[int]]:
     """
     Greedily selects seeds in all communities, for a model without edges between them.
+    If the nodes of the model have been renamed, labels contains their original names.
     Returns the time since start_time for every seed, and the seeds.
     """
-    # TODO maybe get rid of the stuff from the small communities?
-    marg_gain_lists: list[t.Iterator[tuple[float, int]]] = [
-        celf(
+
+    def select_in_community(community: list[int]) -> t.Iterator[tuple[float, int]]:
+        for gain, node in celf(
             model,
             budget,
             community,
             num_trials,
             marginal_gain_error,
-        )
-        for community in communities
-    ]
+            num_threads=num_threads,
+        ):
+            # Rename nodes before merging, since ties are broken by name.
+            yield gain, node if labels is None else labels[node]
+
+    # TODO maybe get rid of the stuff from the small communities?
+    marg_gain_lists = [select_in_community(community) for community in communities]
 
     # Lazily merge the communities, always taking the largest marginal gain.
     nodes_iterable = heapq.merge(*marg_gain_lists)
