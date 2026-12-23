@@ -30,6 +30,9 @@ PartitionMethod = t.Literal["RBConfigurationVertexPartition", "CPMVertexPartitio
 RESULT_FILE_NAME = "benchmark_result.json"
 RANDOM_SEED_DEFAULT = 12345
 
+# Largest number of nodes that CELF updates with the same simulations.
+MAX_CELF_BATCH_SIZE = 256
+
 
 @dataclass
 class ExperimentResult:
@@ -263,14 +266,8 @@ def celf(
 
     # First, compute the influence of every node on its own. Entries are
     # (negated gain, node, size of the seed set the gain was computed against).
-    marg_gain = [
-        (
-            -model.compute_marginal_gains([node], [], num_trials=num_trials)[0],
-            node,
-            0,
-        )
-        for node in tqdm.tqdm(nodes, leave=False)
-    ]
+    gains = model.compute_candidate_gains([], nodes, num_trials)[1:]
+    marg_gain = [(-gain, node, 0) for gain, node in zip(gains, nodes, strict=True)]
     heapq.heapify(marg_gain)
 
     seeds: list[int] = []
@@ -278,19 +275,31 @@ def celf(
     budget_iterator = tqdm.trange(max_budget) if tqdm_budget else range(max_budget)
 
     for _ in budget_iterator:
-        while True:
-            neg_mg, current_node, last_updated = heapq.heappop(marg_gain)
+        batch_size = 1
 
-            # The gain is current, and by submodularity every other (possibly
+        while True:
+            # If the first gain is current, by submodularity every other (possibly
             # stale) gain is an upper bound, so this node is the greedy choice.
-            if last_updated == len(seeds):
+            if marg_gain[0][2] == len(seeds):
+                neg_mg, current_node, _ = heapq.heappop(marg_gain)
                 break
 
-            # The first entry of the result is the influence of the seed set
-            # itself, the second is the marginal gain of current_node.
-            neg_mg = -model.compute_marginal_gains(
-                seeds, [current_node], num_trials=num_trials
-            )[1]
+            # Update several nodes at once, as the cost of simulating the diffusion of
+            # the current seeds is shared between them. Double the number of nodes every
+            # time, since usually only a few need to be updated.
+            batch: list[int] = []
+            while (
+                marg_gain and len(batch) < batch_size and marg_gain[0][2] != len(seeds)
+            ):
+                batch.append(heapq.heappop(marg_gain)[1])
+            batch_size = min(2 * batch_size, MAX_CELF_BATCH_SIZE)
+
+            gains = model.compute_candidate_gains(seeds, batch, num_trials)[1:]
+            neg_mg, current_node = min(zip((-gain for gain in gains), batch))
+
+            for gain, node in zip(gains, batch, strict=True):
+                if node != current_node:
+                    heapq.heappush(marg_gain, (-gain, node, len(seeds)))
 
             # Accept early if within the allowed slack of the best remaining bound.
             if not marg_gain or neg_mg * marginal_gain_error <= marg_gain[0][0]:
