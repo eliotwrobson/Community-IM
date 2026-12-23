@@ -9,6 +9,11 @@ uv run python mle_selection_main.py
 The Community-IM++ experiments are:
 - `community_im_main.py`: real-world networks, using the settings in `benchmark_configs/community_im_settings.json`.
 - `synthetic_experiments.py`: synthetic graphs with controlled community structure.
+- `large_graph_experiments.py`: networks with millions of nodes.
+- `network_statistics.py`: statistics that explain when Community-IM++ helps.
+- `make_paper_figures.py`: writes the figures and tables of the paper from the results.
+
+These need a C++ compiler, for the parts in `native.cpp`.
 
 To run the tests:
 ```

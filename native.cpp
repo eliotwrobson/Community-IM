@@ -1,4 +1,6 @@
-// Influence Maximization via Martingales (IMM) for the independent cascade model.
+// The parts of the experiments that are too slow in Python.
+//
+// 1. Influence Maximization via Martingales (IMM) for the independent cascade model.
 //
 // Y. Tang, Y. Shi, and X. Xiao. "Influence Maximization in Near-Linear Time: A
 // Martingale Approach." SIGMOD 2015.
@@ -7,6 +9,8 @@
 // since the analysis of the original algorithm has an error if they are reused. See
 // W. Chen. "An Issue in the Martingale Analysis of the Influence Maximization
 // Algorithm IMM." CSoNet 2018.
+//
+// 2. The community-based diffusion degree used by Community-IM++.
 
 #include <algorithm>
 #include <cmath>
@@ -173,4 +177,42 @@ extern "C" int64_t imm(int64_t n, const int64_t *starts, const int32_t *sources,
     sets.generate(static_cast<int64_t>(std::ceil(required)));
     sets.select(k, seeds);
     return sets.size();
+}
+
+// Writes the expected number of nodes outside of the community of v which are reached
+// from v by paths with at most two edges, whose nodes after v are all outside of the
+// community of v. Outgoing edges of v are at positions starts[v] to starts[v + 1].
+extern "C" void diffusion_degrees(int64_t n, const int64_t *starts,
+                                  const int32_t *targets, const double *probs,
+                                  const int32_t *community, double *result) {
+    std::vector<double> not_reached(n, 1.0);
+    std::vector<char> is_touched(n, 0);
+    std::vector<int32_t> touched;
+
+    const auto add_path = [&](int32_t u, double prob) {
+        if (!is_touched[u]) {
+            is_touched[u] = 1;
+            touched.push_back(u);
+        }
+        not_reached[u] *= 1.0 - prob;
+    };
+
+    for (int64_t v = 0; v < n; ++v) {
+        for (int64_t e = starts[v]; e < starts[v + 1]; ++e) {
+            const int32_t w = targets[e];
+            if (community[w] == community[v]) continue;
+            add_path(w, probs[e]);
+            for (int64_t f = starts[w]; f < starts[w + 1]; ++f)
+                if (community[targets[f]] != community[v])
+                    add_path(targets[f], probs[e] * probs[f]);
+        }
+
+        result[v] = 0.0;
+        for (int32_t u : touched) {
+            result[v] += 1.0 - not_reached[u];
+            not_reached[u] = 1.0;
+            is_touched[u] = 0;
+        }
+        touched.clear();
+    }
 }

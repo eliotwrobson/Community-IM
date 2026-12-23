@@ -9,7 +9,7 @@ from cynetdiff.utils import networkx_to_ic_model, set_activation_weighted_cascad
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from imm import imm
+from native import imm
 
 
 def exact_influence(graph: nx.DiGraph, seeds: tuple[int, ...]) -> float:

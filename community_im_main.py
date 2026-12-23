@@ -23,7 +23,7 @@ from depqdict import DepqDict
 
 import dataset_manager as dm
 from experiment_cache import get_or_compute
-from imm import compile_imm, imm
+from native import compile_native, imm
 
 DictPartition = dict[int, list[int]]
 PartitionMethod = t.Literal["RBConfigurationVertexPartition", "CPMVertexPartition"]
@@ -337,7 +337,29 @@ def get_nested_solutions(
     model, _ = networkx_to_ic_model(
         graph_only_community_edges, rng=np.random.default_rng(random_seed)
     )
+    return select_nested_seeds(
+        model,
+        list(partition.values()),
+        budget,
+        num_trials,
+        marginal_gain_error,
+        start_time=start_time,
+    )
 
+
+def select_nested_seeds(
+    model: IndependentCascadeModel,
+    communities: list[list[int]],
+    budget: int,
+    num_trials: int,
+    marginal_gain_error: float,
+    *,
+    start_time: float,
+) -> tuple[list[float], list[int]]:
+    """
+    Greedily selects seeds in all communities, for a model without edges between them.
+    Returns the time since start_time for every seed, and the seeds.
+    """
     # TODO maybe get rid of the stuff from the small communities?
     marg_gain_lists: list[t.Iterator[tuple[float, int]]] = [
         celf(
@@ -347,7 +369,7 @@ def get_nested_solutions(
             num_trials,
             marginal_gain_error,
         )
-        for community in partition.values()
+        for community in communities
     ]
 
     # Lazily merge the communities, always taking the largest marginal gain.
@@ -568,7 +590,7 @@ def imm_runner(
     The number of samples that IMM uses depends on the budget. So unlike the results of
     the other algorithms, this one is only valid for the given budget.
     """
-    compile_imm()
+    compile_native()
 
     start_time = time.perf_counter()
     seeds = imm(graph, budget, epsilon, random_seed=random_seed)
@@ -592,6 +614,7 @@ def evaluate_influence(
     *,
     num_batches: int = 40,
     batch_size: int = 250,
+    num_threads: int = 1,
 ) -> tuple[float, float]:
     """
     Returns the mean influence and its Monte Carlo standard error, estimated from
@@ -601,7 +624,9 @@ def evaluate_influence(
     terms once the sum exceeds 2^24. Keep batch_size * influence below that.
     """
     batches = [
-        model.compute_marginal_gains(seeds, [], num_trials=batch_size)[0]
+        model.compute_marginal_gains(
+            seeds, [], num_trials=batch_size, num_threads=num_threads
+        )[0]
         for _ in range(num_batches)
     ]
     return float(np.mean(batches)), float(np.std(batches, ddof=1) / num_batches**0.5)

@@ -23,6 +23,7 @@ dependencies = [
   "cynetdiff==0.3.0",
   "pooch~=1.8.2",
   "depqdict",
+  "scipy",
 ]
 
 [tool.uv]
@@ -38,5 +39,6 @@ module = [
   "igraph.*",
   "tikzplotlib.*",
   "pooch.*",
+  "scipy.*",
 ]
 ignore_missing_imports = true

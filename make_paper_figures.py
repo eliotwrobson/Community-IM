@@ -4,14 +4,16 @@ Writes the pgfplots figures used in the Community-IM++ paper.
 Points are means over random seeds, and error bars are 95% confidence intervals.
 
 Usage:
-    uv run python make_paper_figures.py RESULT_FILE FIGURE_FOLDER [SYNTHETIC_FILE ...]
+    uv run python make_paper_figures.py RESULT_FILE FIGURE_FOLDER
+        [--synthetic FILE ...] [--statistics FILE ...]
 
-The optional files are the outputs of synthetic_experiments.py.
+The optional files are the outputs of synthetic_experiments.py and network_statistics.py.
 """
 
+import argparse
 import json
 import os
-import sys
+import typing as t
 from collections import defaultdict
 
 import numpy as np
@@ -97,11 +99,11 @@ def make_figure(
     return "\n".join([*lines, r"\end{axis}", r"\end{tikzpicture}", ""])
 
 
-GRAPHS = {
+# These have separate plots.
+MAIN_GRAPHS = {
     "deezer": ("Deezer", "o"),
     "dblp": ("DBLP", "square"),
     "amazon": ("Amazon", "triangle"),
-    "youtube": ("YouTube", "diamond"),
 }
 WEIGHTINGS = {
     "weighted_cascade": ("Weighted cascade", "31,119,180", "*"),
@@ -126,7 +128,7 @@ def make_gain_figure(influence: Values, budgets: list[int]) -> str:
         color = WEIGHTINGS[scheme][1]
         short = "WC" if scheme == "weighted_cascade" else "TV"
         lines.append(rf"\definecolor{{{scheme.replace('_', '')}}}{{RGB}}{{{color}}}")
-        for graph, (label, mark) in GRAPHS.items():
+        for graph, (label, mark) in MAIN_GRAPHS.items():
             data = influence.get((graph, scheme), {})
             if ("community-im", True) not in data:
                 continue
@@ -187,28 +189,199 @@ def make_structure_figure(synthetic_files: list[str]) -> str:
     return "\n".join([*lines, r"\end{axis}", r"\end{tikzpicture}", ""])
 
 
+def mean_gain(data: dict[tuple[str, bool], dict[int, list[float]]], k: int) -> float:
+    """Relative gain of Community-IM++ over Community-IM, in percent."""
+    new, old = data["community-im", True][k], data["community-im", False][k]
+    gains = [100 * (a / b - 1) for a, b in zip(new, old, strict=True)]
+    return float(np.mean(gains))
+
+
+def mean_loss(
+    data: dict[tuple[str, bool], dict[int, list[float]]], is_plus: bool, k: int
+) -> float:
+    """Influence lost relative to IMM, in percent."""
+    result = np.mean(data["community-im", is_plus][k])
+    return float(100 * (1 - result / np.mean(data["imm", False][k])))
+
+
+def load_statistics(files: list[str]) -> dict[str, dict[str, t.Any]]:
+    """Averages the statistics over the partitions with different random seeds."""
+    statistics = {}
+    for file_name in files:
+        with open(file_name) as f:
+            data = json.load(f)
+        parts = data["partitions"]
+        statistics[data["graph"]] = {
+            "nodes": data["nodes"],
+            "edges": data["edges"],
+            "spectral gap": data["spectral gap"],
+            "modularity": np.mean([p["modularity"] for p in parts]),
+            "expansion": np.mean([p["expansion"] for p in parts]),
+            "misranking": {
+                int(k): 100 * np.mean([p["misranking"][k] for p in parts])
+                for k in parts[0]["misranking"]
+            },
+        }
+    return statistics
+
+
+NAMES = {
+    "facebook": "Facebook",
+    "wikipedia": "Wikipedia votes",
+    "hepph": "HepPh",
+    "condmat": "CondMat",
+    "deezer": "Deezer",
+    "enron": "Enron",
+    "github": "GitHub",
+    "gnutella": "Gnutella",
+    "epinions1": "Epinions",
+    "slashdot": "Slashdot",
+    "dblp": "DBLP",
+    "amazon": "Amazon",
+    "youtube": "YouTube",
+    "pokec": "Pokec",
+    "livejournal": "LiveJournal",
+}
+EXPLANATION_BUDGET = 100
+
+
+def usable_networks(
+    influence: Values, statistics: dict[str, dict[str, t.Any]]
+) -> list[str]:
+    needed = [("community-im", True), ("community-im", False), ("imm", False)]
+    return [
+        graph
+        for graph in NAMES
+        if graph in statistics
+        and all(a in influence[graph, "weighted_cascade"] for a in needed)
+    ]
+
+
+def make_table(influence: Values, statistics: dict[str, dict[str, t.Any]]) -> str:
+    k = EXPLANATION_BUDGET
+    lines = []
+    for graph in usable_networks(influence, statistics):
+        x, data = statistics[graph], influence[graph, "weighted_cascade"]
+        gain = mean_gain(data, k)
+        cells = [
+            NAMES[graph],
+            f"{x['nodes']:,}",
+            f"{x['edges']:,}",
+            f"{x['modularity']:.2f}",
+            f"{x['spectral gap']:.3f}",
+            f"{x['expansion']:.2f}",
+            f"{x['misranking'][k]:.1f}",
+            f"{mean_loss(data, False, k):.1f}",
+            f"{mean_loss(data, True, k):.1f}",
+            f"${gain:+.1f}$",
+        ]
+        lines.append(" & ".join(cells) + r" \\ \hline")
+    return "\n".join([*lines, ""])
+
+
+def rank_correlation(x: list[float], y: list[float]) -> float:
+    """Spearman's correlation. Tied values get their average rank."""
+
+    def ranks(values: list[float]) -> list[float]:
+        return [
+            sum(b < a for b in values) + sum(b == a for b in values) / 2 for a in values
+        ]
+
+    return float(np.corrcoef(ranks(x), ranks(y))[0, 1])
+
+
+def make_explanation_figure(
+    influence: Values, statistics: dict[str, dict[str, t.Any]]
+) -> str:
+    """The gain on each network against its expansion, and against its misranking."""
+    k = EXPLANATION_BUDGET
+    graphs = usable_networks(influence, statistics)
+    gains = [mean_gain(influence[g, "weighted_cascade"], k) for g in graphs]
+    lines = [r"\begin{tikzpicture}", r"\begin{groupplot}["]
+    lines += [
+        "group style={group size=2 by 1, horizontal sep=0.35cm,",
+        "yticklabels at=edge left, ylabels at=edge left},",
+        r"width=0.57\columnwidth, height=4.6cm, tick align=outside, tick pos=left,",
+        r"xmajorgrids, ymajorgrids, ylabel={Relative gain (\%)}, xmin=0,",
+        "title style={font=\\small, yshift=-0.1cm}, label style={font=\\small},",
+        "tick label style={font=\\footnotesize}]",
+    ]
+    for label, values in (
+        ("Expansion", [100 * statistics[g]["expansion"] for g in graphs]),
+        ("Misranking", [statistics[g]["misranking"][k] for g in graphs]),
+    ):
+        correlation = rank_correlation(values, gains)
+        lines += [
+            rf"\nextgroupplot[xlabel={{{label} (\%)}}, title={{$\rho = {correlation:.2f}$}}]",
+            r"\addplot [only marks, mark=*, mark size=1.6, color=blue!60!black]",
+            "coordinates {",
+            *(f"({x:.3f},{y:.3f})" for x, y in zip(values, gains, strict=True)),
+            "};",
+        ]
+    return "\n".join([*lines, r"\end{groupplot}", r"\end{tikzpicture}", ""])
+
+
 def main() -> None:
-    result_file, figure_folder, *synthetic_files = sys.argv[1:]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("result_file")
+    parser.add_argument("figure_folder")
+    parser.add_argument("--synthetic", nargs="+", default=[])
+    parser.add_argument("--statistics", nargs="+", default=[])
+    args = parser.parse_args()
 
-    influence = load(result_file, "influence")
+    def write(name: str, content: str) -> None:
+        with open(os.path.join(args.figure_folder, name), "w") as f:
+            f.write(content)
+
+    influence = load(args.result_file, "influence")
     budgets = sorted({k for d in influence.values() for a in d.values() for k in a})
-    with open(os.path.join(figure_folder, "gain-plot.tex"), "w") as f:
-        f.write(make_gain_figure(influence, budgets))
+    write("gain-plot.tex", make_gain_figure(influence, budgets))
 
-    if synthetic_files:
-        with open(os.path.join(figure_folder, "structure-plot.tex"), "w") as f:
-            f.write(make_structure_figure(synthetic_files))
+    if args.synthetic:
+        write("structure-plot.tex", make_structure_figure(args.synthetic))
+
+    if args.statistics:
+        statistics = load_statistics(args.statistics)
+        write("networks-table.tex", make_table(influence, statistics))
+        write("explanation-plot.tex", make_explanation_figure(influence, statistics))
+
+        # The numbers mentioned in the text
+        graphs = usable_networks(influence, statistics)
+        for k in budgets:
+            data = [influence[g, "weighted_cascade"] for g in graphs]
+            gains = [mean_gain(d, k) for d in data]
+            print(
+                f"k={k}, {len(graphs)} networks: gain {min(gains):.1f}..{max(gains):.1f}",
+                *(
+                    f"loss{'++' * p} {min(x):.1f}..{max(x):.1f}"
+                    for p in (False, True)
+                    for x in [[mean_loss(d, p, k) for d in data]]
+                ),
+                *(
+                    f"rho({name})={rank_correlation(values, gains):.2f}"
+                    for name, values in (
+                        (
+                            "misranking",
+                            [statistics[g]["misranking"][k] for g in graphs],
+                        ),
+                        *(
+                            (x, [statistics[g][x] for g in graphs])
+                            for x in ("expansion", "spectral gap", "modularity")
+                        ),
+                    )
+                ),
+            )
 
     for field, name, ylabel in (
         ("influence", "influence", "Influence"),
         ("time taken", "runtime", "Runtime (seconds)"),
     ):
-        for (graph, scheme), data in load(result_file, field).items():
-            path = os.path.join(
-                figure_folder, FOLDERS[scheme], f"{graph}-{name}-plot.tex"
-            )
-            with open(path, "w") as f:
-                f.write(make_figure(data, ylabel, is_runtime=name == "runtime"))
+        for (graph, scheme), algorithms in load(args.result_file, field).items():
+            if graph in MAIN_GRAPHS:
+                write(
+                    os.path.join(FOLDERS[scheme], f"{graph}-{name}-plot.tex"),
+                    make_figure(algorithms, ylabel, is_runtime=name == "runtime"),
+                )
 
 
 if __name__ == "__main__":
