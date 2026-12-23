@@ -36,6 +36,10 @@ SERIES = {
 IMM_EPSILON = 0.1
 FOLDERS = {"weighted_cascade": "ic-wc", "trivalency": "ic-tv"}
 
+# The settings of community_im_main.py. The statistics only use the first ones.
+SHARED_BUDGETS = [5, 20, 100, 200, 400]
+TIMED_BUDGETS = [*SHARED_BUDGETS, 1000, 2000, 5000]
+
 Values = dict[tuple[str, str], dict[tuple[str, bool], dict[int, list[float]]]]
 
 
@@ -74,7 +78,8 @@ def make_figure(
         "legend cell align={left}, legend columns=2,",
         "legend style={at={(0.5,1.03)}, anchor=south, draw=none},",
         r"tick align=outside, tick pos=left, xlabel={\Large Budget \(\displaystyle k\)},",
-        rf"ylabel={{\Large {ylabel}}}, xmajorgrids, ymajorgrids, xmin=-5, xmax=410,",
+        rf"ylabel={{\Large {ylabel}}}, xmajorgrids, ymajorgrids, xmode=log,",
+        "log ticks with fixed point, xtick={5,20,100,400,2000},",
         "ymode=log," if is_runtime else "ymin=0,",
         "]",
     ]
@@ -93,6 +98,7 @@ def make_figure(
             *(
                 f"{k} {np.mean(v):.4f} {confidence_interval(v):.4f}"
                 for k, v in sorted(data[algorithm].items())
+                if k in TIMED_BUDGETS
             ),
             "};",
             rf"\addlegendentry{{\large {label}}}",
@@ -101,7 +107,108 @@ def make_figure(
     return "\n".join([*lines, r"\end{axis}", r"\end{tikzpicture}", ""])
 
 
+def get_table(points: dict[float, list[float]]) -> list[str]:
+    return [
+        r"table [x=x, y=mean, y error=ci] {",
+        "x mean ci",
+        *(
+            f"{x:g} {np.mean(v):.4f} {confidence_interval(v):.4f}"
+            for x, v in sorted(points.items())
+        ),
+        "};",
+    ]
+
+
+def make_large_figure(influence: Values, graphs: list[str]) -> str:
+    """The influence on every graph, and below it, the influence relative to CELF."""
+    lines = [
+        # The legend is outside of the picture, so it needs the colors as well.
+        *(
+            rf"\definecolor{{series{i}}}{{RGB}}{{{color}}}"
+            for i, (_, color, _) in enumerate(SERIES.values())
+        ),
+        r"\begin{tikzpicture}",
+        r"\begin{groupplot}[",
+        f"group style={{group size={len(graphs)} by 2, horizontal sep=1.1cm,",
+        "vertical sep=0.5cm, xticklabels at=edge bottom},",
+        r"width=0.35\textwidth, height=4.7cm, xmode=log, tick align=outside,",
+        "tick pos=left, xmajorgrids, ymajorgrids, label style={font=\\small},",
+        "title style={font=\\small}, tick label style={font=\\footnotesize},",
+        "legend columns=6, legend style={draw=none, font=\\small}]",
+    ]
+    for is_relative in (False, True):
+        for column, graph in enumerate(graphs):
+            data = influence[graph, "weighted_cascade"]
+            options = [r"xlabel={Budget \(k\)}" if is_relative else "ymode=log"]
+            if not is_relative:
+                options.append(f"title={{{NAMES[graph]}}}")
+            if is_relative:
+                options.append("ymin=40, ymax=105")
+            if column == 0:
+                label = r"Influence (\% of CELF)" if is_relative else "Influence"
+                options.append(f"ylabel={{{label}}}")
+                if not is_relative:
+                    options.append("legend to name=largelegend")
+            lines.append(rf"\nextgroupplot[{', '.join(options)}]")
+
+            for i, (algorithm, (label, _, mark)) in enumerate(SERIES.items()):
+                # Pair the results by random seed.
+                points: dict[float, list[float]] = {
+                    k: [100 * a / b for a, b in zip(v, data["celf", False][k])]
+                    if is_relative
+                    else v
+                    for k, v in data[algorithm].items()
+                }
+                lines += [
+                    rf"\addplot [thick, color=series{i}, mark={mark}, mark size=1.3,",
+                    "error bars/.cd, y dir=both, y explicit]",
+                    *get_table(points),
+                ]
+                if column == 0 and not is_relative:
+                    lines.append(rf"\addlegendentry{{{label}}}")
+    lines += [r"\end{groupplot}", r"\end{tikzpicture}", ""]
+    return "\n".join([*lines, r"\par\smallskip\ref{largelegend}", ""])
+
+
+def make_fraction_figure(
+    influence: Values, statistics: dict[str, dict[str, t.Any]]
+) -> str:
+    """Loss compared to IMM against the fraction of nodes that are seeds."""
+    lines = [
+        r"\begin{tikzpicture}",
+        r"\begin{groupplot}[",
+        "group style={group size=2 by 1, horizontal sep=0.35cm,",
+        "yticklabels at=edge left, ylabels at=edge left},",
+        r"width=0.57\columnwidth, height=5cm, xmode=log, tick align=outside,",
+        "tick pos=left, xmajorgrids, ymajorgrids, ymin=-3, ymax=55,",
+        r"xlabel={Seeds (\% of nodes)}, ylabel={Loss (\%)}, xtick={0.001,0.1,10},",
+        r"xticklabels={$10^{-3}$,$0.1$,$10$}, title style={font=\small, yshift=-0.1cm},",
+        "label style={font=\\small}, tick label style={font=\\footnotesize}]",
+    ]
+    for is_plus in (False, True):
+        label, color, _ = SERIES["community-im", is_plus]
+        lines.insert(0, rf"\definecolor{{loss{int(is_plus)}}}{{RGB}}{{{color}}}")
+        lines += [
+            rf"\nextgroupplot[title={{{label}}}]",
+        ]
+        for graph in usable_networks(influence, statistics):
+            data = influence[graph, "weighted_cascade"]
+            budgets = set(data["imm", False]).intersection(data["community-im", True])
+            lines += [
+                rf"\addplot [color=loss{int(is_plus)}, opacity=0.6, mark=*, mark size=0.8]",
+                "coordinates {",
+                *(
+                    f"({100 * k / statistics[graph]['nodes']:.5g},"
+                    f"{mean_loss(data, is_plus, k):.3f})"
+                    for k in sorted(budgets)
+                ),
+                "};",
+            ]
+    return "\n".join([*lines, r"\end{groupplot}", r"\end{tikzpicture}", ""])
+
+
 # These have separate plots.
+LARGE_GRAPHS = ["youtube", "pokec", "livejournal"]
 MAIN_GRAPHS = {
     "deezer": ("Deezer", "o"),
     "dblp": ("DBLP", "square"),
@@ -391,8 +498,9 @@ def main() -> None:
             f.write(content)
 
     influence = load(args.result_file, "influence")
-    budgets = sorted({k for d in influence.values() for a in d.values() for k in a})
-    write("gain-plot.tex", make_gain_figure(influence, budgets))
+    budgets = SHARED_BUDGETS
+    write("gain-plot.tex", make_gain_figure(influence, TIMED_BUDGETS))
+    write("large-plot.tex", make_large_figure(influence, LARGE_GRAPHS))
 
     if args.synthetic:
         write("structure-plot.tex", make_structure_figure(args.synthetic))
@@ -407,6 +515,7 @@ def main() -> None:
         statistics = load_statistics(args.statistics)
         write("networks-table.tex", make_table(influence, statistics))
         write("explanation-plot.tex", make_explanation_figure(influence, statistics))
+        write("fraction-plot.tex", make_fraction_figure(influence, statistics))
 
         # The numbers mentioned in the text
         graphs = usable_networks(influence, statistics)
