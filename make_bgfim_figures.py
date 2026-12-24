@@ -47,10 +47,10 @@ REGIMES = {
     "b=0.2": r"$b_v\in\{0,0.2\}$",
     "b=0.5": r"$b_v\in\{0,0.5\}$",
     "popular adopt": "Popular users adopt",
-    "communities b=0.2": r"Half of communities, $b_v=0.2$",
-    "communities b=0.5": r"Half of communities, $b_v=0.5$",
+    "communities b=0.2": r"Communities adopt, $b_v=0.2$",
+    "communities b=0.5": r"Communities adopt, $b_v=0.5$",
     "cost by degree": "Costs increase with degree",
-    "communities b=0.5, cost by degree": r"Both, $b_v=0.5$",
+    "communities b=0.5, cost by degree": r"Communities, $b_v=0.5$, and costs",
 }
 
 
