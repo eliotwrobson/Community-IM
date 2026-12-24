@@ -275,6 +275,8 @@ def community_im(
     start_time = time.perf_counter()
     payoffs = None
     if use_diffusion_degree:
+        # TODO These payoffs never change, so nodes that several seeds reach are counted
+        # several times. This hurts large budgets. See "Open ideas" in the README.
         payoffs = 1.0 + diffusion_degrees_csr(
             graph.starts, graph.neighbors, graph.out_probs, community
         )
