@@ -167,37 +167,76 @@ def run_shapes(graph: nx.DiGraph, args: argparse.Namespace) -> list[Row]:
     return rows
 
 
+def find_communities(graph: nx.DiGraph, seed: int) -> list[np.ndarray]:
+    """Louvain communities, ignoring the edge probabilities."""
+    communities = nx.community.louvain_communities(
+        graph.to_undirected(), weight=None, seed=seed
+    )
+    return [np.array(sorted(community)) for community in communities]
+
+
+def adopting_communities(
+    communities: list[np.ndarray], num_nodes: int, rng: np.random.Generator
+) -> np.ndarray:
+    """Chooses whole communities at random that have at most half of all users."""
+    chosen = np.zeros(num_nodes, dtype=bool)
+    for index in rng.permutation(len(communities)):
+        community = communities[index]
+        if chosen.sum() + len(community) <= num_nodes / 2:
+            chosen[community] = True
+    return chosen
+
+
 def regime_parameters(
-    graph: nx.DiGraph, regime: str, rng: np.random.Generator
+    graph: nx.DiGraph,
+    regime: str,
+    communities: list[np.ndarray],
+    rng: np.random.Generator,
 ) -> Responses:
     n = graph.number_of_nodes()
+    if list(graph) != list(range(n)):
+        raise ValueError("Nodes must be numbered in order.")
     a = rng.choice([0.5, 1.0], n)
     w = rng.choice([0.5, 1.0], n)
     b_max = {"b=0": 0.0, "b=0.05": 0.05, "b=0.5": 0.5}.get(regime, 0.2)
     b = rng.choice([0.0, b_max], n)
     degrees = np.array([degree for _, degree in graph.out_degree()], dtype=float)
 
-    if regime == "cost by degree":
+    if regime in ("cost by degree", "communities b=0.5, cost by degree"):
         w = np.sqrt(np.maximum(degrees, 1.0) / degrees.mean())
-    elif regime == "popular adopt":
+    if regime == "popular adopt":
         # Half of the users with the most neighbors adopt with probability 0.2.
         b = np.where(degrees.argsort(kind="stable").argsort() >= n // 2, 0.2, 0.0)
+    elif regime.startswith("communities"):
+        level = 0.2 if regime == "communities b=0.2" else 0.5
+        b = np.where(adopting_communities(communities, n, rng), level, 0.0)
     return Responses(a, b, w)
 
 
-REGIMES = ("b=0", "b=0.05", "b=0.2", "b=0.5", "cost by degree", "popular adopt")
+REGIMES = (
+    "b=0",
+    "b=0.05",
+    "b=0.2",
+    "b=0.5",
+    "popular adopt",
+    "communities b=0.2",
+    "communities b=0.5",
+    "cost by degree",
+    "communities b=0.5, cost by degree",
+)
 
 
 def run_regimes(graph: nx.DiGraph, args: argparse.Namespace) -> list[Row]:
     selection_rng, evaluation_rng = np.random.default_rng(args.seed).spawn(2)
     selection = sample_sets(graph, args.selection_sets, selection_rng, args.threads)
     evaluation = sample_sets(graph, args.evaluation_sets, evaluation_rng, args.threads)
+    communities = find_communities(graph, args.seed)
     rows: list[Row] = []
 
     for regime in REGIMES:
         for draw in range(args.draws):
             responses = regime_parameters(
-                graph, regime, np.random.default_rng([args.seed, draw])
+                graph, regime, communities, np.random.default_rng([args.seed, draw])
             )
             baseline = evaluation.compute_influence(
                 responses.b, num_threads=args.threads
@@ -215,9 +254,24 @@ def run_regimes(graph: nx.DiGraph, args: argparse.Namespace) -> list[Row]:
                 ),
                 "degree-discount": gim_degree_discount(graph, responses, args.budget),
             }
-            for algorithm, steps in results.items():
+            seed_probs = {
+                algorithm: compute_seed_probs(responses, steps)
+                for algorithm, steps in results.items()
+            }
+            # On this grid, the capped responses are exact for all regimes.
+            grid = np.linspace(0.0, 1.0, NUM_INTERVALS + 1)
+            curves = ResponseCurves(
+                np.minimum(1.0, responses.a[:, None] * grid + responses.b[:, None]),
+                responses.w,
+            )
+            seed_probs["continuous-greedy"] = curves.seed_probs(
+                continuous_greedy(
+                    selection, curves, args.budget, num_threads=args.threads
+                )
+            )
+            for algorithm, probs in seed_probs.items():
                 influence = evaluation.compute_influence(
-                    compute_seed_probs(responses, steps), num_threads=args.threads
+                    probs, num_threads=args.threads
                 )
                 rows.append(
                     {
@@ -228,6 +282,7 @@ def run_regimes(graph: nx.DiGraph, args: argparse.Namespace) -> list[Row]:
                         "budget": args.budget,
                         "lift": influence - baseline,
                         "baseline influence": baseline,
+                        "mean b": responses.b.mean(),
                     }
                 )
     return rows

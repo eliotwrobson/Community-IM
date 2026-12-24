@@ -5,7 +5,7 @@ The results can be divided into any number of folders written by gim_main.py and
 gim_extensions.py. Runtimes are from a separate run of gim_main.py, because they are only
 reliable if nothing else is running.
 
-Usage: uv run python make_bgfim_figures.py OUTPUT --timing FOLDER --results FOLDER ...
+Usage: uv run python make_bgfim_figures.py OUTPUT --timing FOLDER ... --results FOLDER ...
 """
 
 import argparse
@@ -47,7 +47,10 @@ REGIMES = {
     "b=0.2": r"$b_v\in\{0,0.2\}$",
     "b=0.5": r"$b_v\in\{0,0.5\}$",
     "popular adopt": "Popular users adopt",
+    "communities b=0.2": r"Half of communities, $b_v=0.2$",
+    "communities b=0.5": r"Half of communities, $b_v=0.5$",
     "cost by degree": "Costs increase with degree",
+    "communities b=0.5, cost by degree": r"Both, $b_v=0.5$",
 }
 
 
@@ -114,7 +117,8 @@ def runtime_table(curves: pd.DataFrame) -> str:
         .mean()
     )
     lines = []
-    for graph, name in GRAPHS.items():
+    # The largest network is only used to measure the runtime.
+    for graph, name in {**GRAPHS, "youtube": "YouTube"}.items():
         greedy = totals.loc[graph].loc["greedy"]
         degree = totals.loc[graph].loc["degree-discount"]
         lines.append(
@@ -184,6 +188,15 @@ def regimes_table(regimes: pd.DataFrame) -> str:
     return "\n".join(lines) + "\n"
 
 
+def continuous_greedy_range(regimes: pd.DataFrame) -> str:
+    """Comment with the lift of continuous greedy, in percent of the greedy algorithm."""
+    means = [
+        percentages(rows, "greedy")["continuous-greedy"].mean()
+        for _, rows in regimes.groupby(["graph", "regime"])
+    ]
+    return f"% Continuous greedy: {min(means):.1f} to {max(means):.1f}\n"
+
+
 def learning_plot(learning: pd.DataFrame, study: str, xlabel: str) -> str:
     """Lift in percent of the lift for known parameters."""
     lines = [
@@ -248,25 +261,22 @@ def read_results(folders: list[str], study: str) -> pd.DataFrame:
 
 
 def read_versions(folders: list[str]) -> str:
-    """The versions used for the results, which have to be the same in all folders."""
+    """The versions used for the results. Some experiments were added later."""
     versions = set()
     for folder in folders:
         with open(os.path.join(folder, "metadata.json")) as f:
             metadata = json.load(f)
-        versions.add(
-            f"commit {metadata['commit']}, uncommitted changes: "
-            f"{metadata['uncommitted changes']}, cynetdiff {metadata['cynetdiff']}"
-        )
-    if len(versions) != 1:
-        raise ValueError(f"Results are from different versions: {sorted(versions)}")
-    return versions.pop()
+        if metadata["uncommitted changes"]:
+            raise ValueError(f"{folder} is from a version with uncommitted changes.")
+        versions.add(f"commit {metadata['commit']} (cynetdiff {metadata['cynetdiff']})")
+    return ", ".join(sorted(versions))
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output")
     parser.add_argument("--results", nargs="+", required=True)
-    parser.add_argument("--timing", required=True)
+    parser.add_argument("--timing", nargs="+", required=True)
     args = parser.parse_args()
 
     summary, curves, profits, shapes, regimes, learning = (
@@ -277,12 +287,12 @@ def main() -> None:
     files = {f"lift_{graph}": lift_plot(summary, graph) for graph in GRAPHS}
     for budget in (10, 50):
         files[f"table_lift_{budget}"] = lift_table(summary, curves, budget)
-    files["table_runtime"] = runtime_table(read_results([args.timing], "curves"))
+    files["table_runtime"] = runtime_table(read_results(args.timing, "curves"))
     files["table_profit"] = profit_table(profits)
 
     for population in ("concave", "s-shaped", "mixed"):
         files[f"table_shapes_{population}"] = shapes_table(shapes, population)
-    files["table_regimes"] = regimes_table(regimes)
+    files["table_regimes"] = continuous_greedy_range(regimes) + regimes_table(regimes)
     files["learning_responses"] = learning_plot(
         learning, "responses", "Users per segment in the pilot"
     )
@@ -299,7 +309,7 @@ def main() -> None:
             )
             files[name] += "\\midrule\n" if name in combined else "\\bottomrule\n"
 
-    versions = read_versions([*args.results, args.timing])
+    versions = read_versions([*args.results, *args.timing])
     header = f"% Written by make_bgfim_figures.py from results of {versions}\n"
     os.makedirs(args.output, exist_ok=True)
     for name, content in files.items():

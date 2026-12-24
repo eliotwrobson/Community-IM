@@ -6,7 +6,15 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from gim_extensions import NUM_SEGMENTS, CascadeLog, estimate_responses
+from gim_extensions import (
+    NUM_SEGMENTS,
+    REGIMES,
+    CascadeLog,
+    adopting_communities,
+    estimate_responses,
+    find_communities,
+    regime_parameters,
+)
 
 
 def test_estimate_responses() -> None:
@@ -35,3 +43,33 @@ def test_cascade_log() -> None:
     )[tried]
     assert tried.mean() > 0.5
     assert abs(z.mean()) < 0.15 and 0.85 < z.std() < 1.15
+
+
+def test_communities() -> None:
+    graph = nx.DiGraph()
+    graph.add_nodes_from(range(300))
+    graph.add_edges_from(
+        nx.planted_partition_graph(20, 15, 0.8, 0.005, seed=1).to_directed().edges
+    )
+    communities = find_communities(graph, 1)
+    n = graph.number_of_nodes()
+    assert sorted(np.concatenate(communities)) == list(range(n))
+
+    for seed in range(5):
+        rng = np.random.default_rng(seed)
+        chosen = adopting_communities(communities, n, rng)
+        assert 0.3 * n < chosen.sum() <= n / 2
+        for community in communities:
+            assert len(set(chosen[community])) == 1
+
+    for regime in REGIMES:
+        responses = regime_parameters(
+            graph, regime, communities, np.random.default_rng(0)
+        )
+        if regime.startswith("communities"):
+            for community in communities:
+                assert len(set(responses.b[community])) == 1
+        # The costs increase with the degree
+        by_degree = {degree: responses.w[node] for node, degree in graph.out_degree()}
+        costs = [by_degree[degree] for degree in sorted(by_degree)]
+        assert ("cost by degree" in regime) == bool(np.all(np.diff(costs) > 0.0))
