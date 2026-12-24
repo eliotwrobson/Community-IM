@@ -1,17 +1,52 @@
-import itertools as it
+"""
+Experiments for budgeted generalized fractional influence maximization. Writes these files:
+
+- metadata.json: settings and versions.
+- curves.csv: every step of each algorithm, for each random draw of the parameters.
+- summary.csv: mean lift at fixed budgets, and paired differences to the greedy algorithm.
+- profits.csv: budgets selected by the stopping rule, for several prices.
+"""
+
+import argparse
+import datetime
+import importlib.metadata
+import json
+import os
+import platform
 import random
+import subprocess
 import time
-from itertools import count
+import typing as t
 
 import networkx as nx
+import numpy as np
 import pandas as pd
+import scipy.stats
+from cynetdiff.models import ReverseReachableSets
 from cynetdiff.utils import networkx_to_ic_model
 
 from dataset_manager import get_graph
-from frac_influence import compute_fractional_influence_linear
-from gim_im import gim_degree_discount, gim_im
+from gim_im import (
+    AllocationStep,
+    LiftCurve,
+    Responses,
+    compute_lift_curve,
+    gim_degree_discount,
+    gim_greedy,
+    select_budget,
+)
 
 RANDOM_SEED = 12345
+
+GRAPHS = ["facebook", "wikipedia", "deezer", "epinions1", "dblp"]
+A_VALS = (1.0, 0.5)
+B_VALS = (0.2, 0.0)
+W_VALS = (1.0, 0.5)
+
+PRICES = (0.5, 1.0, 2.0, 5.0, 10.0)
+COST_PER_UNIT = 80.0
+
+GREEDY = "greedy"
 
 
 def set_weights_and_labels(
@@ -37,250 +72,199 @@ def set_weights_and_labels(
         data["b"] = random.choice(b_vals)
 
 
-def optimum_budget_selection(
+def mean_and_error(values: t.Sequence[float]) -> tuple[float, float]:
+    """The mean, and half of the width of its 95% confidence interval."""
+    if len(values) < 2:
+        return float(np.mean(values)), float("nan")
+    quantile = scipy.stats.t.ppf(0.975, len(values) - 1)
+    return float(np.mean(values)), float(quantile * scipy.stats.sem(values))
+
+
+def run_graph(
     graph: nx.DiGraph,
-    price_per_unit: float,
-    cost_per_unit: float,
     *,
-    max_budget: float = 20.0,
-    epsilon: float = 0.1,
-    random_seed: int,
-    num_trials: int,
-) -> tuple[float, float, float, float]:
-    """
-    For a given graph, selects the budget that gives the optimal payoff. The payoff is
-    defined as:
+    budget: float,
+    num_draws: int,
+    selection_sets: int,
+    evaluation_sets: int,
+    num_threads: int,
+    random_seed: int = RANDOM_SEED,
+) -> tuple[list[dict[str, t.Any]], list[dict[str, t.Any]], list[dict[str, t.Any]]]:
+    """Returns the rows of the curves, summary and profits."""
 
-        price per unit * influence - cost per unit * budget
-
-    Uses the fact that solution is nested to find the optimal budget.
-    """
-
-    discount_dict, frac_influence = gim_im(
-        graph, max_budget, random_seed=random_seed, num_trials=num_trials // 10
-    )
-    model, _ = networkx_to_ic_model(graph, rng=random_seed)
-
-    search_time = discount_dict[-1][3]
-
-    def compute_payoff(curr_budget: float) -> float:
-        # Compute the expected influence for the current budget
-        frac_influence = compute_fractional_influence_linear(
-            model,
-            discount_dict,
-            graph,
-            budget=curr_budget,
-            random_seed=random_seed,
-            num_trials=num_trials,
-        )
-        return price_per_unit * frac_influence - cost_per_unit * curr_budget
+    selection_rng, evaluation_rng = np.random.default_rng(random_seed).spawn(2)
+    selection_model, _ = networkx_to_ic_model(graph, rng=selection_rng)
+    evaluation_model, _ = networkx_to_ic_model(graph, rng=evaluation_rng)
 
     start_time = time.perf_counter()
+    selection = ReverseReachableSets(
+        selection_model, selection_sets, num_threads=num_threads
+    )
+    sampling_time = time.perf_counter() - start_time
+    evaluation = ReverseReachableSets(
+        evaluation_model, evaluation_sets, num_threads=num_threads
+    )
 
-    low = 0.0
-    high = max_budget
+    curve_rows: list[dict[str, t.Any]] = []
+    profit_rows: list[dict[str, t.Any]] = []
+    curves: dict[str, list[LiftCurve]] = {}
 
-    while low + epsilon < high:
-        print(low, high)
-        # Midpoint computations for ternary search
-        mid1 = low + (high - low) / 3.0
-        mid2 = high - (high - low) / 3.0
+    for draw in range(num_draws):
+        # The first draw uses the parameters of the original experiments.
+        set_weights_and_labels(W_VALS, A_VALS, B_VALS, graph, random_seed + draw)
+        responses = Responses.from_graph(graph)
 
-        # Calculate the payoff
-        payoff1 = compute_payoff(mid1)
-        payoff2 = compute_payoff(mid2)
-
-        print("Mid1 with payoff: ", mid1, payoff1)
-        print("Mid2 with payoff: ", mid2, payoff2)
-
-        if payoff1 < payoff2:
-            low = mid1
-        else:
-            high = mid2
-
-    end_time = time.perf_counter()
-
-    # Return the optimal budget and the corresponding payoff
-    return high, compute_payoff(high), end_time - start_time, search_time
-
-
-def main(num_trials: int, random_seed: int) -> None:
-    graphs = [
-        get_graph("amazon"),
-        get_graph("wikipedia"),
-        get_graph("facebook"),
-        get_graph("deezer"),
-        get_graph("dblp"),
-    ]
-    price_per_unit = 0.5
-    cost_per_unit = 80.0
-    max_budget = 8.0
-    eps = 0.1
-
-    results = []
-
-    w_val_tup = (1.0, 0.5)
-    a_val_tup = (1.0, 0.5)
-    b_val_tup = (0.2, 0.0)
-
-    for graph in graphs:
-        print(f"Starting on graph {graph.name}")
-        set_weights_and_labels(
-            w_vals=w_val_tup,
-            a_vals=a_val_tup,
-            b_vals=b_val_tup,
-            graph=graph,
-            seed=random_seed,
-        )
-
-        budget, payoff, search_time, initial_time = optimum_budget_selection(
-            graph,
-            price_per_unit,
-            cost_per_unit,
-            max_budget=max_budget,
-            random_seed=random_seed,
-            epsilon=eps,
-            num_trials=num_trials,
-        )
-
-        workload_dict = {
-            "price per unit": price_per_unit,
-            "cost per unit": cost_per_unit,
-            "graph name": graph.name,
-            "eps": eps,
-            "num nodes": graph.number_of_nodes(),
-            "num edges": graph.number_of_edges(),
-            "num trials": num_trials,
-            "budget": budget,
-            "payoff": payoff,
-            "max budget": max_budget,
-            "a_vals": a_val_tup,
-            "b_vals": b_val_tup,
-            "w_vals": w_val_tup,
-            "time taken": search_time,
-            "initial time": initial_time,
-            "weighting scheme": graph.weighting_scheme,
+        # Time before the first step that does not depend on the parameters, and the steps
+        results: dict[str, tuple[float, list[AllocationStep]]] = {
+            GREEDY: (
+                sampling_time,
+                gim_greedy(selection, responses, budget, num_threads=num_threads),
+            ),
+            "greedy-ignore-baseline": (
+                sampling_time,
+                gim_greedy(
+                    selection,
+                    responses,
+                    budget,
+                    ignore_baseline=True,
+                    num_threads=num_threads,
+                ),
+            ),
+            "degree-discount": (0.0, gim_degree_discount(graph, responses, budget)),
         }
 
-        results.append(workload_dict)
+        for algorithm, (setup_time, steps) in results.items():
+            curve = compute_lift_curve(
+                evaluation, responses, steps, num_threads=num_threads
+            )
+            curves.setdefault(algorithm, []).append(curve)
 
-        print(budget, payoff)
+            for step, lift in zip(steps, curve.lifts[1:], strict=True):
+                curve_rows.append(
+                    {
+                        "graph": graph.name,
+                        "draw": draw,
+                        "algorithm": algorithm,
+                        "node": step.node,
+                        "discount": step.discount,
+                        "budget": step.budget,
+                        "lift": float(lift),
+                        "baseline influence": curve.baseline_influence,
+                        "selection rate": step.rate,
+                        "sampling time": setup_time,
+                        "selection time": step.time_taken,
+                    }
+                )
 
-    df = pd.DataFrame(results)
-    df.to_csv("optimal_budget_results.csv")
-
-
-def main2(num_trials: int, random_seed: int) -> None:
-    graphs = [
-        get_graph("wikipedia"),
-        get_graph("facebook"),
-        get_graph("deezer"),
-        get_graph("dblp"),
-        get_graph("amazon"),
-    ]
-    k_vals = [10.0]  # , 5, 10, 15, 20]
-    a_vals = [(1.0, 0.5)]  # [(1.0,), (1.0, 0.5)]
-    b_vals = [(0.2, 0.0)]  # [(0.0,), (0.2, 0.0)]
-    w_vals = [(1.0, 0.5)]  # [(1.0,), (1.0, 0.5)]
-
-    results = []
-
-    workloads = list(it.product(graphs, k_vals, a_vals, b_vals, w_vals))
-    i = count(1)
-
-    for graph, k, a_val_tup, b_val_tup, w_val_tup in workloads:
-        print(f"Workload {next(i)} / {len(workloads)}")
-
-        set_weights_and_labels(
-            w_vals=w_val_tup,
-            a_vals=a_val_tup,
-            b_vals=b_val_tup,
-            graph=graph,
-            seed=random_seed,
-        )
-
-        discount_dict, _ = gim_im(
-            graph, k, num_trials=num_trials // 10, random_seed=random_seed
-        )
-        model, _ = networkx_to_ic_model(graph, rng=random_seed)
-
-        print("Starting influence / budget computations")
-
-        curr_list = []
-        for curr_budget_item in discount_dict:
-            _, _, curr_budget, curr_time = curr_budget_item
-
-            curr_list.append(curr_budget_item)
-            influence = compute_fractional_influence_linear(
-                model,
-                curr_list,
-                graph,
-                budget=None,
-                num_trials=num_trials,
-                random_seed=random_seed,
+        steps, curve = results[GREEDY][1], curves[GREEDY][-1]
+        for price in PRICES:
+            chosen = select_budget(steps, price, COST_PER_UNIT)
+            profits = price * curve.lifts - COST_PER_UNIT * curve.budgets
+            profit_rows.append(
+                {
+                    "graph": graph.name,
+                    "draw": draw,
+                    "price": price,
+                    "cost": COST_PER_UNIT,
+                    "budget": chosen,
+                    "at max budget": chosen >= steps[-1].budget,
+                    "profit": price * float(curve.lift_at(chosen))
+                    - COST_PER_UNIT * chosen,
+                    # The profit is piecewise linear, so this is the best of all budgets.
+                    "best profit": float(profits.max()),
+                }
             )
 
-            workload_dict = {
-                "algorithm": "GIM Greedy",
-                "graph name": graph.name,
-                "num nodes": graph.number_of_nodes(),
-                "num edges": graph.number_of_edges(),
-                "num nodes in seed set": len(curr_list),
-                "num trials": num_trials,
-                "budget": curr_budget,
-                "a_vals": a_val_tup,
-                "b_vals": b_val_tup,
-                "w_vals": w_val_tup,
-                "fractional influence": influence,
-                "time taken": curr_time,
-                "weighting scheme": graph.weighting_scheme,
-            }
-
-            results.append(workload_dict)
-
-        print("Finished influence / budget computations")
-        print("Starting baseline influence computations")
-
-        discount_dict = gim_degree_discount(graph, k)
-
-        print("Starting baseline / budget computations")
-
-        curr_list = []
-        for curr_budget_item in discount_dict:
-            _, _, curr_budget, curr_time = curr_budget_item
-
-            curr_list.append(curr_budget_item)
-            influence = compute_fractional_influence_linear(
-                model,
-                curr_list,
-                graph,
-                budget=None,
-                num_trials=num_trials,
-                random_seed=random_seed,
+    summary_rows = []
+    for algorithm, algorithm_curves in curves.items():
+        for grid_budget in np.arange(1.0, budget + 0.5):
+            lifts = [float(c.lift_at(grid_budget)) for c in algorithm_curves]
+            greedy_lifts = [float(c.lift_at(grid_budget)) for c in curves[GREEDY]]
+            mean, error = mean_and_error(lifts)
+            diff, diff_error = mean_and_error(
+                [g - x for g, x in zip(greedy_lifts, lifts, strict=True)]
+            )
+            summary_rows.append(
+                {
+                    "graph": graph.name,
+                    "algorithm": algorithm,
+                    "budget": grid_budget,
+                    "lift": mean,
+                    "lift error": error,
+                    "greedy advantage": diff,
+                    "greedy advantage error": diff_error,
+                }
             )
 
-            workload_dict = {
-                "algorithm": "GIM Baseline",
-                "graph name": graph.name,
-                "num nodes": graph.number_of_nodes(),
-                "num edges": graph.number_of_edges(),
-                "num nodes in seed set": len(curr_list),
-                "num trials": num_trials,
-                "budget": curr_budget,
-                "a_vals": a_val_tup,
-                "b_vals": b_val_tup,
-                "w_vals": w_val_tup,
-                "fractional influence": influence,
-                "time taken": curr_time,
-                "weighting scheme": graph.weighting_scheme,
-            }
+    return curve_rows, summary_rows, profit_rows
 
-            results.append(workload_dict)
 
-    # print(discount_dict, frac_influence)
-    df = pd.DataFrame(results)
-    df.to_csv("simple_greedy_results.csv")
+def get_metadata(args: argparse.Namespace) -> dict[str, t.Any]:
+    def git(*command: str) -> str:
+        return subprocess.run(
+            ["git", *command],
+            capture_output=True,
+            text=True,
+            check=True,
+            cwd=os.path.dirname(os.path.abspath(__file__)),
+        ).stdout.strip()
+
+    return {
+        "date": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "commit": git("rev-parse", "HEAD"),
+        "uncommitted changes": bool(git("status", "--porcelain")),
+        "cynetdiff": importlib.metadata.version("cynetdiff"),
+        "python": platform.python_version(),
+        "machine": platform.platform(),
+        "a": A_VALS,
+        "b": B_VALS,
+        "w": W_VALS,
+        "settings": vars(args),
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--graphs", nargs="+", default=GRAPHS)
+    parser.add_argument("--budget", type=float, default=50.0)
+    parser.add_argument("--draws", type=int, default=20)
+    parser.add_argument("--selection-sets", type=int, default=4_000_000)
+    parser.add_argument("--evaluation-sets", type=int, default=4_000_000)
+    parser.add_argument("--threads", type=int, default=1)
+    parser.add_argument("--seed", type=int, default=RANDOM_SEED)
+    parser.add_argument(
+        "--output", required=True, help="Folder for the results, must not exist."
+    )
+    args = parser.parse_args()
+
+    os.makedirs(args.output)
+    with open(os.path.join(args.output, "metadata.json"), "w") as f:
+        json.dump(get_metadata(args), f, indent=2)
+
+    all_rows: tuple[list[dict[str, t.Any]], ...] = ([], [], [])
+
+    for name in args.graphs:
+        start_time = time.perf_counter()
+        graph_rows = run_graph(
+            get_graph(name),
+            budget=args.budget,
+            num_draws=args.draws,
+            selection_sets=args.selection_sets,
+            evaluation_sets=args.evaluation_sets,
+            num_threads=args.threads,
+            random_seed=args.seed,
+        )
+        print(f"Finished {name} in {time.perf_counter() - start_time:.1f} s")
+
+        # Write after every graph, so an interrupted run keeps the finished ones.
+        for rows, new_rows, file_name in zip(
+            all_rows, graph_rows, ("curves", "summary", "profits"), strict=True
+        ):
+            rows.extend(new_rows)
+            pd.DataFrame(rows).to_csv(
+                os.path.join(args.output, f"{file_name}.csv"), index=False
+            )
 
 
 if __name__ == "__main__":
-    main(num_trials=10_000, random_seed=RANDOM_SEED)
+    main()

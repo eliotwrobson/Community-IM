@@ -1,164 +1,262 @@
 """
-File running the GIM influence max algo. This algorithm is defined using
-an arbitrary convex function, but here we restrict ourselves to a linear
-function. Uses the CELF optimization.
+Algorithms for budgeted generalized fractional influence maximization (BGFIM), where a user
+v that is offered the discount x_v becomes a seed with probability min(1, a_v * x_v + b_v),
+at the cost of w_v * x_v. Users can become seeds without a discount, so the quality of an
+allocation is its lift: the influence compared to not offering any discounts.
+
+Influence is estimated using reverse reachable sets. They don't depend on the responses of
+the users, so the same sets can be used for any number of parameters and budgets.
 """
 
-import heapq
 import time
-from collections import defaultdict
+import typing as t
+from dataclasses import dataclass
 
 import networkx as nx
-from cynetdiff.utils import networkx_to_ic_model
+import numpy as np
+import numpy.typing as npt
+from cynetdiff.models import ReverseReachableSets
 from depqdict import DepqDict
-from tldm import trange
 
-from frac_influence import compute_fractional_influence_linear
+FloatArray = npt.NDArray[np.float64]
+
+# Leftover budgets below this are rounding errors.
+BUDGET_TOLERANCE = 1e-9
+
+
+@dataclass(frozen=True)
+class Responses:
+    """Parameters of the response of each user, in the order of the nodes."""
+
+    a: FloatArray
+    b: FloatArray
+    w: FloatArray
+
+    def __post_init__(self) -> None:
+        if not self.a.shape == self.b.shape == self.w.shape:
+            raise ValueError("The parameters must have the same length.")
+        if not np.all(self.a >= 0.0):
+            raise ValueError("Every a must be nonnegative.")
+        if not np.all((self.b >= 0.0) & (self.b <= 1.0)):
+            raise ValueError("Every b must be between 0 and 1.")
+        if not np.all(self.w > 0.0):
+            raise ValueError("Every w must be positive.")
+
+    @classmethod
+    def from_graph(cls, graph: nx.DiGraph) -> t.Self:
+        """Uses the attributes "a", "b" and "w" of the nodes, which must be 0, 1, ..."""
+        if list(graph) != list(range(graph.number_of_nodes())):
+            raise ValueError("Nodes must be labeled 0, 1, ... in order.")
+
+        return cls(
+            *(
+                np.array([value for _, value in graph.nodes(data=name)], dtype=float)
+                for name in ("a", "b", "w")
+            )
+        )
+
+    def max_discounts(self) -> FloatArray:
+        """The largest discount of each user that still has an effect, at most 1."""
+        return np.minimum(
+            1.0,
+            np.divide(
+                1.0 - self.b, self.a, out=np.zeros_like(self.a), where=self.a > 0.0
+            ),
+        )
+
+    def seed_prob(self, node: int, discount: float) -> float:
+        return min(1.0, float(self.a[node] * discount + self.b[node]))
+
+
+class AllocationStep(t.NamedTuple):
+    node: int
+    discount: float
+    # Total cost of the discounts up to and including this one
+    budget: float
+    # Seconds since the start of the algorithm
+    time_taken: float
+    # Estimated lift per unit of budget, or nan if the algorithm doesn't compute it
+    rate: float
+
+
+def gim_greedy(
+    rr_sets: ReverseReachableSets,
+    responses: Responses,
+    budget: float,
+    *,
+    ignore_baseline: bool = False,
+    num_threads: int = 1,
+) -> list[AllocationStep]:
+    """
+    Repeatedly offers the largest useful discount to the user with the highest increase of
+    the influence per unit of budget. The solutions for smaller budgets are prefixes.
+
+    The influence is linear in the discount of a single user, so the increase does not
+    depend on the size of the discount. It accounts for users that become seeds without a
+    discount, which is needed for the approximation guarantee.
+
+    ignore_baseline: Select users as if others only become seeds if they get a discount. This
+    was the original version of the algorithm. It has no guarantee if any b is positive.
+    """
+
+    start_time = time.perf_counter()
+
+    max_discounts = responses.max_discounts()
+    scale = responses.a / responses.w
+    available = max_discounts > 0.0
+    seed_probs = np.zeros_like(responses.b) if ignore_baseline else responses.b.copy()
+
+    steps: list[AllocationStep] = []
+    spent = 0.0
+
+    while budget - spent > BUDGET_TOLERANCE and available.any():
+        rates = scale * rr_sets.compute_gains(seed_probs, num_threads=num_threads)
+        rates[~available] = -1.0
+        node = int(rates.argmax())
+
+        weight = float(responses.w[node])
+        discount = min(float(max_discounts[node]), (budget - spent) / weight)
+        spent += discount * weight
+
+        available[node] = False
+        seed_probs[node] = (
+            1.0 if ignore_baseline else responses.seed_prob(node, discount)
+        )
+
+        steps.append(
+            AllocationStep(
+                node,
+                discount,
+                spent,
+                time.perf_counter() - start_time,
+                float("nan") if ignore_baseline else float(rates[node]),
+            )
+        )
+
+    return steps
 
 
 def gim_degree_discount(
-    graph: nx.DiGraph,
-    budget: float,
-) -> list[tuple[int, float, float, float]]:
+    graph: nx.DiGraph, responses: Responses, budget: float
+) -> list[AllocationStep]:
+    """Degree discount heuristic, with scores divided by the cost of each user."""
+
     start_time = time.perf_counter()
 
-    # Initialize data structures
-    t_dict: defaultdict[int, int] = defaultdict(int)
-    best_node_dict: DepqDict[int, float] = DepqDict()
-    activation_cost_dict: dict[int, tuple[float, float]] = {}
+    max_discounts = responses.max_discounts()
+    costs = max_discounts * responses.w
+
+    num_selected_neighbors: dict[int, int] = {}
+    scores: DepqDict[int, float] = DepqDict()
 
     for node, out_degree in graph.out_degree():
-        y_v = (1.0 - graph.nodes[node]["b"]) / graph.nodes[node]["a"]
-        activation_cost = y_v * graph.nodes[node]["w"]
+        if costs[node] > 0.0:
+            scores[node] = out_degree / costs[node]
 
-        assert activation_cost > 0
+    steps: list[AllocationStep] = []
+    spent = 0.0
 
-        best_node_dict[node] = out_degree / activation_cost
-        activation_cost_dict[node] = (y_v, activation_cost)
+    while budget - spent > BUDGET_TOLERANCE and len(scores) > 0:
+        node, _ = scores.pop_max_item()
 
-    seeds = []
-    weighted_total = 0.0
+        weight = float(responses.w[node])
+        discount = min(float(max_discounts[node]), (budget - spent) / weight)
+        spent += discount * weight
 
-    while weighted_total < budget and len(best_node_dict) > 0:
-        node, _ = best_node_dict.pop_max_item()
-        end_time = time.perf_counter()
-
-        y_v, activation_cost = activation_cost_dict[node]
-
-        if weighted_total + activation_cost > budget:
-            # If the budget is exceeded, we need to scale down the activation cost
-            activation_cost = budget - weighted_total
-            y_v = activation_cost / graph.nodes[node]["w"]
-
-        weighted_total += activation_cost
-
-        seeds.append((node, y_v, weighted_total, end_time - start_time))
+        steps.append(
+            AllocationStep(
+                node, discount, spent, time.perf_counter() - start_time, float("nan")
+            )
+        )
 
         for v in graph.predecessors(node):
-            if v not in best_node_dict:
+            if v not in scores:
                 continue
 
-            t_dict[v] += 1
-
+            t_v = num_selected_neighbors.get(v, 0) + 1
+            num_selected_neighbors[v] = t_v
             d_v = graph.out_degree(v)
-            t_v = t_dict[v]
 
             # NOTE this assumes that the activation probability is the same for all out
             # edges of v.
-            best_node_dict[v] = (
+            scores[v] = (
                 d_v - 2 * t_v - (d_v - t_v) * t_v * graph[v][node]["activation_prob"]
-            ) / activation_cost_dict[v][1]
+            ) / costs[v]
 
-    return seeds
+    return steps
 
 
-def gim_im(
-    network: nx.Graph,
-    budget: float,  # TODO maybe can this be fractional?
+def compute_seed_probs(
+    responses: Responses, steps: t.Iterable[AllocationStep]
+) -> FloatArray:
+    """The probability that each user is a seed, including users without a discount."""
+    seed_probs = responses.b.copy()
+    for step in steps:
+        seed_probs[step.node] = responses.seed_prob(step.node, step.discount)
+    return seed_probs
+
+
+@dataclass(frozen=True)
+class LiftCurve:
+    """
+    Lift of the prefixes of an allocation. The influence is linear in every single discount,
+    so linear interpolation is exact for the budgets in between.
+    """
+
+    # Influence without any discounts
+    baseline_influence: float
+    # Both start with 0
+    budgets: FloatArray
+    lifts: FloatArray
+
+    def lift_at(self, budget: npt.ArrayLike) -> FloatArray:
+        return np.asarray(
+            np.interp(np.asarray(budget, dtype=float), self.budgets, self.lifts)
+        )
+
+
+def compute_lift_curve(
+    rr_sets: ReverseReachableSets,
+    responses: Responses,
+    steps: list[AllocationStep],
     *,
-    random_seed: int = 12345,
-    num_trials: int = 1_000,  # TODO this should be passed in from the outside
-) -> tuple[list[tuple[int, float, float, float]], float]:
-    num_nodes = network.number_of_nodes()
-    node_scaling: dict[int, float] = {}
+    num_threads: int = 1,
+) -> LiftCurve:
+    """
+    rr_sets: Must not be the sets used to select the allocation, since the lift is
+    overestimated otherwise.
+    """
 
-    start_time = time.perf_counter()
+    seed_probs = responses.b.copy()
+    influences = [rr_sets.compute_influence(seed_probs, num_threads=num_threads)]
 
-    for node, data in network.nodes(data=True):
-        # f_inv_dict[node] = (1.0 - b_val) / a_val
-
-        node_scaling[node] = data["a"] / data["w"]
-
-    # TODO double check that we set the weighting scheme outside of this.
-    model, _ = networkx_to_ic_model(network, rng=random_seed)
-    # We run our algorithm natively using cynetdiff
-
-    # Create heap for CELF-type algorithm
-    marg_gain_heap = [
-        (
-            -model.compute_marginal_gains([node], [], num_trials=num_trials)[0]
-            * node_scaling[node],
-            node,
-        )
-        for node in trange(num_nodes, desc="First pass")
-    ]
-
-    heapq.heapify(marg_gain_heap)
-
-    # Storing the result vector as a dict because it's sparse.
-    discount_dict: list[tuple[int, float, float, float]] = []
-    weighted_total = 0.0
-    seed_set: set[int] = set()
-
-    # TODO make sure to account for floating point error
-    while weighted_total < budget and len(seed_set) < num_nodes:
-        print(len(discount_dict), weighted_total, budget)
-
-        # Code here based off of this blog post:
-        # https://hautahi.com/im_greedycelf
-        matches = False
-        # Put this here to avoid popping from the empty heap
-        while not matches:
-            # Get element with max marginal gain
-            _, current_node = marg_gain_heap[0]
-
-            # Compute updated marginal gain for this element
-            new_mg_neg = (
-                -model.compute_marginal_gains(
-                    seed_set, [current_node], num_trials=num_trials
-                )[1]
-                * node_scaling[current_node]
-            )
-
-            # Insert node with updated marginal gain
-            heapq.heappushpop(marg_gain_heap, (new_mg_neg, current_node))
-
-            # Check if top element has not changed after update
-            matches = marg_gain_heap[0][1] == current_node
-
-        curr_node_weight = network.nodes[current_node]["w"]
-
-        # TODO double check this is the correct way to assign this.
-        curr_val = min(
-            (1.0 - network.nodes[current_node]["b"]) / network.nodes[current_node]["a"],
-            (budget - weighted_total) / curr_node_weight,
+    for step in steps:
+        seed_probs[step.node] = responses.seed_prob(step.node, step.discount)
+        influences.append(
+            rr_sets.compute_influence(seed_probs, num_threads=num_threads)
         )
 
-        weighted_total += curr_val * curr_node_weight
-        curr_time = time.perf_counter()
-
-        discount_dict.append(
-            (current_node, curr_val, weighted_total, curr_time - start_time)
-        )
-
-        seed_set.add(current_node)
-        heapq.heappop(marg_gain_heap)
-
-    avg_influence = compute_fractional_influence_linear(model, discount_dict, network)
-
-    print(
-        "Avg influence of final seed set:",
-        avg_influence,
+    return LiftCurve(
+        baseline_influence=influences[0],
+        budgets=np.array([0.0] + [step.budget for step in steps]),
+        lifts=np.array(influences) - influences[0],
     )
-    print(f"Sum total: {weighted_total}, Budget: {budget}")
-    return discount_dict, avg_influence
+
+
+def select_budget(steps: list[AllocationStep], price: float, cost: float) -> float:
+    """
+    The budget with the highest profit, price * lift - cost * budget, up to the budget of the
+    given allocation. This must be a result of gim_greedy, whose rates never increase. So the
+    profit is concave in the budget, and it is optimal to stop at the first step that costs
+    more than it earns.
+    """
+
+    budget = 0.0
+    for step in steps:
+        if np.isnan(step.rate):
+            raise ValueError("The allocation does not contain rates.")
+        if price * step.rate <= cost:
+            break
+        budget = step.budget
+
+    return budget

@@ -101,7 +101,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "cynetdiff", specifier = "==0.4.0" },
+    { name = "cynetdiff", specifier = "==0.5.0" },
     { name = "depqdict" },
     { name = "igraph", specifier = ">=0.10.6" },
     { name = "leidenalg", specifier = "==0.10.1" },
@@ -184,22 +184,22 @@ wheels = [
 
 [[package]]
 name = "cynetdiff"
-version = "0.4.0"
+version = "0.5.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/77/5c/4b0227abb35cf0eb1d037312c8b05c333b791f441cc1a187c07d722ce77b/cynetdiff-0.4.0.tar.gz", hash = "sha256:27413f5135aec10a519a48e6f2c271a80c9f945553fb615cc608dbe354177a83", size = 134438, upload-time = "2026-12-23T06:18:34.648Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/00/6d/41114f6461609f7e1cb571d7134096c8ac0b4007e6adfe3290728378e12f/cynetdiff-0.5.0.tar.gz", hash = "sha256:65da75b5770a07bb180f5b21edb134887c2812c4ccd43dc0b94aa49a0c80d402", size = 143872, upload-time = "2026-12-24T01:55:45.635Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/11/fe/05c3244b4b177b918fc29540526f991e4a8dccb443a46078ce6e7b264484/cynetdiff-0.4.0-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:cb2cf821eaa0498c641bbe45cc4f8e1bc386403e91b1b9fae0a8a4cddd4e45b0", size = 161350, upload-time = "2026-12-23T06:18:22.417Z" },
-    { url = "https://files.pythonhosted.org/packages/ef/78/1321eac61c40cf61b29a606b9b1401e5dc85a242075f06e17b3787e48594/cynetdiff-0.4.0-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:f8afdae72a00394250a50e6c2b9532a9fc45996847e08c9e3db5854826db7542", size = 202719, upload-time = "2026-12-23T06:18:23.284Z" },
-    { url = "https://files.pythonhosted.org/packages/bc/af/50481b05660f0478fdefa8c170d9abb903d355c1af1417240b89bde0e3a1/cynetdiff-0.4.0-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:b77b69a912fbdc3cdaa71dbe397f6872223aec397d0ec17e8d2561105a805a98", size = 1245074, upload-time = "2026-12-23T06:18:24.428Z" },
-    { url = "https://files.pythonhosted.org/packages/a7/8d/dd16a13b78ed3a707ba7f5e43cb78c64011f8348834f87f1a1a435e6ae25/cynetdiff-0.4.0-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:f3aa310f15320fb11fd875c87f6e0f083fc46a11fb1466d82c9ab01a55bc837e", size = 161898, upload-time = "2026-12-23T06:18:25.784Z" },
-    { url = "https://files.pythonhosted.org/packages/4b/d2/6c342e08f5efd9e5de0f04960b9de275af5402b369838911795038e5c72d/cynetdiff-0.4.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:8d17835560337d2d8f8103f056bf8f72901dcf08a2894d0ead3c64adbc5f83f0", size = 199430, upload-time = "2026-12-23T06:18:26.684Z" },
-    { url = "https://files.pythonhosted.org/packages/e8/c1/ef62adcd12efebe448f22b9959d4f2660e6cc95caaf26b2f95adcbaca7cd/cynetdiff-0.4.0-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:f6e22c1275880f94b3398db1fe3b8f910456ce4a5c2f12348658ce650d8d0cbb", size = 1240031, upload-time = "2026-12-23T06:18:27.586Z" },
-    { url = "https://files.pythonhosted.org/packages/52/a8/7cc388ce672eda91dbdeb14d7adb6933bb36468164e687262ae70e9f388a/cynetdiff-0.4.0-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:25a6f84d97b2aa0e78591b946ba805d772bdc0d29bba4e3fea50ca49a5d160d6", size = 161634, upload-time = "2026-12-23T06:18:28.808Z" },
-    { url = "https://files.pythonhosted.org/packages/67/4e/75cdb25b2d945b457b990d0baa1cf3280a5f1c0676f91b7399dcae07f705/cynetdiff-0.4.0-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:0289df78e4775afb614c3f1224ffcbcce3054c4981529fea1b00d9a78427a2bc", size = 197934, upload-time = "2026-12-23T06:18:29.564Z" },
-    { url = "https://files.pythonhosted.org/packages/c3/01/e5b319acce35fc27f4cbf769d69f7639194557805e877bf0957e10786fca/cynetdiff-0.4.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:89baec9c4beaf83f55db2299e0f415da100e6d7a4ca8699816f7d5c3046058b2", size = 1239488, upload-time = "2026-12-23T06:18:30.398Z" },
-    { url = "https://files.pythonhosted.org/packages/de/05/502de8a986a1284a85487411f8450fa21405b3694562231f59d5531d655d/cynetdiff-0.4.0-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:eb85bdbdfc5ca7fef5550ca567807cfc3370ef4edf4a966012e64e5378be461e", size = 162633, upload-time = "2026-12-23T06:18:31.752Z" },
-    { url = "https://files.pythonhosted.org/packages/62/90/79bdc50bed978938a150350430400ae99dcdff8508ec185173498d07ebc0/cynetdiff-0.4.0-cp314-cp314-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:913355c3ea8a0336968fb912227a3695a420c6607e34e3a3b11fa19b78d64c87", size = 207072, upload-time = "2026-12-23T06:18:32.569Z" },
-    { url = "https://files.pythonhosted.org/packages/09/34/ae30076c861446f850cd804289cbf376096982cf44ccc896a1e209872a7c/cynetdiff-0.4.0-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:fa7dfd3550f186b3fe6499d10a0652dc1c2dfd42a5c04531c8cefbce86a833f2", size = 1240840, upload-time = "2026-12-23T06:18:33.507Z" },
+    { url = "https://files.pythonhosted.org/packages/90/f8/96f385f025e8dec4e2014a0792d1047744487d0151e55342d5226fe71b62/cynetdiff-0.5.0-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:1ac270b33143441d8f93cddf1806e73fb84f1b8cd5a868edc29a2870fa56fd81", size = 216458, upload-time = "2026-12-24T01:55:29.548Z" },
+    { url = "https://files.pythonhosted.org/packages/96/bd/d2eac5caf91b9bfcb419157afba2a9072bd83d334ed6950d74bf7aed017e/cynetdiff-0.5.0-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:8c1499392a084cc1ebb6673c4811939d2ef8258e67a1596170c436930057fdb9", size = 273717, upload-time = "2026-12-24T01:55:30.64Z" },
+    { url = "https://files.pythonhosted.org/packages/bd/0c/c874e07854b6018fede06c7e785a232868a542940a7af554bcb8d64acd24/cynetdiff-0.5.0-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:c3a9b15326d23e1d3886f7d66bc54253e2e6d7f40aab347b271556f2987c723d", size = 1317076, upload-time = "2026-12-24T01:55:31.851Z" },
+    { url = "https://files.pythonhosted.org/packages/b9/fc/a14842c450b0f8bba93f62691d22a449e69039c6cec22881caea43504d1b/cynetdiff-0.5.0-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:4fe4afccafa028280863ca8485b450d03efb92b72e916be97b5a6447fbdd81f1", size = 217164, upload-time = "2026-12-24T01:55:32.98Z" },
+    { url = "https://files.pythonhosted.org/packages/a2/a4/7775bde29ca301711ed831fd330b1102f831b64421d5dda4c418e87ca5a8/cynetdiff-0.5.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:5a1a44ec7834227749e25c1cfca6a6d3d6e9d073fec265872b98acf4499972a6", size = 261071, upload-time = "2026-12-24T01:55:34.091Z" },
+    { url = "https://files.pythonhosted.org/packages/24/81/d9814d7107273a4ead6c500b4aa59fe38f275df6578fe03bb01d5b680be1/cynetdiff-0.5.0-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:d57e192c8ca80b4c48276d4df6bba9608437054d87dc8a287c0aeef50df27808", size = 1306446, upload-time = "2026-12-24T01:55:36.121Z" },
+    { url = "https://files.pythonhosted.org/packages/e8/5e/01607bc143e5a3efc2d4627feb8034711d7353a43af1754b49543b51e6ab/cynetdiff-0.5.0-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:a1e764375cade687e82f920e245c8701f6d39219430c7522860cb340afc42606", size = 216691, upload-time = "2026-12-24T01:55:38.189Z" },
+    { url = "https://files.pythonhosted.org/packages/5a/c7/7373a8aeaa7ab1ea6958419356f3a7ab5d5fbc417919ced6bfad853453e4/cynetdiff-0.5.0-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:4ad3f4571508e0d605b01599e849af6315a0baa5ad996a936ea4b7daa37f2aa1", size = 260003, upload-time = "2026-12-24T01:55:39.556Z" },
+    { url = "https://files.pythonhosted.org/packages/23/ae/52cb37a1d65a1cdab00096384b5eee826723376e4dfa0ec4812871aac9a1/cynetdiff-0.5.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:0a292a75addb493615cadffc4e8503618e695d31dc9a6a16e69d01da8de7e869", size = 1305784, upload-time = "2026-12-24T01:55:41.224Z" },
+    { url = "https://files.pythonhosted.org/packages/76/f7/5d792e1e1e4f0edd13e9520b9eb27ec38dfa6a412779d5ff266ef12975cc/cynetdiff-0.5.0-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:53316bda35807d03cceed62e4115b6eee01694f72d951d03d5f82ddd94f09a3f", size = 218306, upload-time = "2026-12-24T01:55:42.236Z" },
+    { url = "https://files.pythonhosted.org/packages/96/42/c25d6dc50e398dfbf168f797b71448cc83285d9974b756789e4b4463d4d8/cynetdiff-0.5.0-cp314-cp314-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:98a0b06c053e9390d21152f23d450f178b32a736c0b6b7ce0e6635b10ef9a626", size = 272232, upload-time = "2026-12-24T01:55:43.288Z" },
+    { url = "https://files.pythonhosted.org/packages/e7/89/a096a90baa51a3caad45864d24bb51fabc47cc3d28c8e83611811631c3f6/cynetdiff-0.5.0-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:19bb3d400a46d328c2c8dcb83d514cbbdb7ded6fc13958802919531d5bcec0d7", size = 1307289, upload-time = "2026-12-24T01:55:44.492Z" },
 ]
 
 [[package]]

@@ -22,6 +22,22 @@ change the seeds, but the runtimes can't be compared to algorithms using one thr
 
 These need a C++ compiler, for the parts in `native.cpp`.
 
+The experiments for budgeted generalized fractional influence maximization are in
+`gim_main.py`, and the algorithms are in `gim_im.py`. For example, run:
+```
+uv run python gim_main.py --output bgfim_results
+```
+This needs about 2 GB of memory for the largest networks. Settings and versions are saved in
+`metadata.json`. Runtimes can only be compared between runs with the same `--threads`.
+
+`gim_general.py` has the algorithm for nonlinear responses and the baselines from other papers.
+`gim_extensions.py` runs the experiments on response shapes, parameter regimes and learning, for
+example:
+```
+uv run python gim_extensions.py regimes --graphs deezer --output bgfim_regimes
+```
+`make_bgfim_figures.py` writes the figures and tables of the paper from the results.
+
 To run the tests:
 ```
 uv run pytest tests

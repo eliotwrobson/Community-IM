@@ -19,7 +19,7 @@ dependencies = [
   "tikzplotlib~=0.10.1",
   "tldm~=1.3",
   "setuptools~=69.0.3",
-  "cynetdiff==0.4.0",
+  "cynetdiff==0.5.0",
   "pooch~=1.8.2",
   "depqdict",
   "scipy",
