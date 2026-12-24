@@ -1,10 +1,11 @@
 """
 Writes the figures and tables of the BGFIM paper.
 
-The results of gim_main.py are required. Folders with results of gim_extensions.py can be
-added, one for each study and set of networks.
+The results can be divided into any number of folders written by gim_main.py and
+gim_extensions.py. Runtimes are from a separate run of gim_main.py, because they are only
+reliable if nothing else is running.
 
-Usage: uv run python make_bgfim_figures.py RESULTS OUTPUT [--extensions FOLDER ...]
+Usage: uv run python make_bgfim_figures.py OUTPUT --timing FOLDER --results FOLDER ...
 """
 
 import argparse
@@ -176,6 +177,8 @@ def regimes_table(regimes: pd.DataFrame) -> str:
             mean, error = mean_and_error(
                 (100.0 - table["greedy-ignore-baseline"]).tolist()
             )
+            # Avoids -0.0
+            mean = round(mean, 1) + 0.0
             cells.append(f"${mean:.1f} \\pm {error:.1f}$")
         lines.append(f"{label} & " + " & ".join(cells) + r" \\")
     return "\n".join(lines) + "\n"
@@ -235,60 +238,69 @@ def no_data_table(learning: pd.DataFrame) -> str:
     return "\n".join(lines) + "\n"
 
 
+def read_results(folders: list[str], study: str) -> pd.DataFrame:
+    """Combines the results of all folders that contain the study."""
+    paths = [os.path.join(folder, f"{study}.csv") for folder in folders]
+    tables = [pd.read_csv(path) for path in paths if os.path.exists(path)]
+    if not tables:
+        raise ValueError(f"There are no results for {study}.")
+    return pd.concat(tables, ignore_index=True)
+
+
+def read_versions(folders: list[str]) -> str:
+    """The versions used for the results, which have to be the same in all folders."""
+    versions = set()
+    for folder in folders:
+        with open(os.path.join(folder, "metadata.json")) as f:
+            metadata = json.load(f)
+        versions.add(
+            f"commit {metadata['commit']}, uncommitted changes: "
+            f"{metadata['uncommitted changes']}, cynetdiff {metadata['cynetdiff']}"
+        )
+    if len(versions) != 1:
+        raise ValueError(f"Results are from different versions: {sorted(versions)}")
+    return versions.pop()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("results")
     parser.add_argument("output")
-    parser.add_argument("--extensions", nargs="*", default=[])
+    parser.add_argument("--results", nargs="+", required=True)
+    parser.add_argument("--timing", required=True)
     args = parser.parse_args()
 
-    summary, curves, profits = (
-        pd.read_csv(os.path.join(args.results, f"{name}.csv"))
-        for name in ("summary", "curves", "profits")
+    summary, curves, profits, shapes, regimes, learning = (
+        read_results(args.results, study)
+        for study in ("summary", "curves", "profits", "shapes", "regimes", "learning")
     )
-    with open(os.path.join(args.results, "metadata.json")) as f:
-        metadata = json.load(f)
 
     files = {f"lift_{graph}": lift_plot(summary, graph) for graph in GRAPHS}
     for budget in (10, 50):
         files[f"table_lift_{budget}"] = lift_table(summary, curves, budget)
-    files["table_runtime"] = runtime_table(curves)
+    files["table_runtime"] = runtime_table(read_results([args.timing], "curves"))
     files["table_profit"] = profit_table(profits)
 
-    extensions: dict[str, list[pd.DataFrame]] = {}
-    for folder in args.extensions:
-        for study in ("shapes", "regimes", "learning"):
-            path = os.path.join(folder, f"{study}.csv")
-            if os.path.exists(path):
-                extensions.setdefault(study, []).append(pd.read_csv(path))
-    results = {study: pd.concat(tables) for study, tables in extensions.items()}
-
-    if "shapes" in results:
-        for population in ("concave", "s-shaped", "mixed"):
-            files[f"table_shapes_{population}"] = shapes_table(
-                results["shapes"], population
-            )
-    if "regimes" in results:
-        files["table_regimes"] = regimes_table(results["regimes"])
-    if "learning" in results:
-        files["learning_responses"] = learning_plot(
-            results["learning"], "responses", "Users per segment in the pilot"
-        )
-        files["learning_edges"] = learning_plot(
-            results["learning"], "edges", "Observed cascades"
-        )
-        files["table_no_data"] = no_data_table(results["learning"])
+    for population in ("concave", "s-shaped", "mixed"):
+        files[f"table_shapes_{population}"] = shapes_table(shapes, population)
+    files["table_regimes"] = regimes_table(regimes)
+    files["learning_responses"] = learning_plot(
+        learning, "responses", "Users per segment in the pilot"
+    )
+    files["learning_edges"] = learning_plot(learning, "edges", "Observed cascades")
+    files["table_no_data"] = no_data_table(learning)
 
     for name in files:
         if name.startswith("table"):
-            # LaTeX does not allow this after \input in a table.
-            files[name] += "\\bottomrule\n"
+            # LaTeX does not allow rules after \input in a table. Some are combined into one.
+            combined = (
+                "table_lift_10",
+                "table_shapes_concave",
+                "table_shapes_s-shaped",
+            )
+            files[name] += "\\midrule\n" if name in combined else "\\bottomrule\n"
 
-    header = (
-        f"% Written by make_bgfim_figures.py from the run of {metadata['date']},\n"
-        f"% commit {metadata['commit']}, uncommitted changes: "
-        f"{metadata['uncommitted changes']}, cynetdiff {metadata['cynetdiff']}\n"
-    )
+    versions = read_versions([*args.results, args.timing])
+    header = f"% Written by make_bgfim_figures.py from results of {versions}\n"
     os.makedirs(args.output, exist_ok=True)
     for name, content in files.items():
         with open(os.path.join(args.output, f"{name}.tex"), "w") as f:
