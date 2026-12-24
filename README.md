@@ -33,8 +33,8 @@ uv run pytest tests
 **Shrinking the correction of Community-IM++.** The payoffs of Community-IM++ are computed
 once, before selecting any seeds. For large budgets (about 5% of the nodes), nodes in other
 communities that several seeds reach are counted several times, and Community-IM++ is often
-worse than Community-IM. A prototype, which is not part of this repository, updates the
-payoffs whenever the number of seeds has grown by 25%:
+worse than Community-IM. The prototype in `adaptive_experiments.py`, which is not used in
+the paper, updates the payoffs whenever the number of seeds has grown by 25%:
 
 1. Estimate the probability `a_in(u)` that the current seeds activate `u` using only edges
    inside of its community (200 simulations).
@@ -44,14 +44,15 @@ payoffs whenever the number of seeds has grown by 25%:
 3. Set the payoff of `v` to `(1 - b(v)) * (1 + CDD'(v))`, where `CDD'` is the CDD of `v`, but
    the paths to each node `u` are weighted by `1 - a(u)`.
 
-This only simulates diffusion within communities. The payoffs decrease (up to noise), so
-outdated marginal gains are still upper bounds, and CELF only has to treat them as
-outdated. A variant estimates `a` with simulations on the whole network instead.
+The payoffs decrease (up to noise), so outdated marginal gains are still upper bounds, and
+CELF only has to treat them as outdated. This is the variant `local`, which only simulates
+diffusion within communities. The variant `full` estimates `a` and `b` using simulations on
+the whole network instead.
 
 Preliminary loss of influence compared to IMM, for weighted cascade and 1,000 simulations.
 These are means over ten networks (all with fewer than 100,000 nodes) and two random seeds:
 
-| Partition | Seeds | Community-IM | Community-IM++ | Prototype |
+| Partition | Seeds | Community-IM | Community-IM++ | Prototype (`local`) |
 |---|---|---|---|---|
 | Resolution 1 | 0.1% | 11.3% | 2.0% | 2.0% |
 | Resolution 1 | 1% | 4.5% | 0.6% | 0.3% |
