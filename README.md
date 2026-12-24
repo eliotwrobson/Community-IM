@@ -9,6 +9,7 @@ uv run python mle_selection_main.py
 The Community-IM++ experiments are:
 - `community_im_main.py`: real-world networks, using the settings in `benchmark_configs/community_im_settings.json`.
 - `synthetic_experiments.py`: synthetic graphs with controlled community structure.
+- `random_graph_experiments.py`: random graphs with the same expansion, but different misranking.
 - `large_graph_experiments.py`: networks with millions of nodes.
 - `network_statistics.py`: statistics that explain when Community-IM++ helps.
 - `resolution_experiments.py`: effect of the resolution of the partition.
